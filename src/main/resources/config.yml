@@ -1,0 +1,221 @@
+# Shared MariaDB and Redis. Set a unique persistent server-id on each Paper node.
+# PlayerPoints supplies quanta: create, tag and area purchases charge the player directly.
+server-id: ''
+debug:
+  enabled: false
+database:
+  url: jdbc:mariadb://127.0.0.1:3306/twilight_clans?connectTimeout=3000&socketTimeout=5000
+  username: twilight_clans
+  password: ''
+  pool-size: 8
+workers:
+  threads: 4
+  queue-capacity: 256
+cache:
+  max-clans: 2048
+redis:
+  uri: redis://127.0.0.1:6379/0
+  stream: twilight:clans:changes
+  heartbeat-seconds: 15
+  stale-seconds: 45
+  retention-days: 7
+  batch-size: 128
+  max-stream-entries: 1000000
+  socket-timeout-millis: 8000
+sync:
+  reconcile-seconds: 900
+  presence-seconds: 15
+  presence-lifetime-seconds: 60
+  harvest-flush-seconds: 900
+  inactivity-check-seconds: 3600
+  claim-recovery-seconds: 15
+game:
+  max-members: 50
+  name-length: 12
+  tag-length: 12
+  creation-cost: 100
+  starting-xp: '150'
+  tag-cost: 25
+  base-area: 5000
+  area-increment: 150
+  area-price: 10
+  invite-seconds: 900
+  invite-cooldown-seconds: 15
+  inactive-days: 30
+  pvp-xp: '0.1'
+  harvest-xp: '0.002'
+  antifarm-reset-hours: 24
+  antifarm-minutes: 10,20,30,60,180
+roles:
+  owner:
+    name: Owner
+    priority: 1000
+    permissions:
+    - '*'
+  moderator:
+    name: Moderator
+    priority: 100
+    permissions:
+    - INVITE
+    - KICK
+    - ASSIGN_ROLE
+  member:
+    name: Member
+    priority: 0
+    permissions: []
+harvest:
+  worlds: []
+  crops:
+  - WHEAT
+  - CARROTS
+  - POTATOES
+  - BEETROOTS
+  - NETHER_WART
+  - COCOA
+pvp:
+  worlds: []
+  fail-closed: true
+integrations:
+  claims:
+    enabled: true
+    default-radius: 0
+    # Material name or quoted block data, e.g. 'minecraft:waxed_oxidized_copper_bulb[lit=true,powered=true]'.
+    # Markers are client-side blocks; a lit appearance does not add world lighting.
+    boundaries:
+      corner: SHROOMLIGHT
+      edge: CINNABAR
+      selected-corner: SHROOMLIGHT
+      error-corner: SHROOMLIGHT
+      error-edge: CINNABAR
+    world-whitelist:
+      enabled: false
+      worlds: []
+  huskhomes:
+    enabled: true
+    require-cross-server: true
+  playerpoints:
+    enabled: true
+messages:
+  reload-started: '&7[&a⛨&7] &7Validating configuration and waiting for active operations...'
+  reload-success: '&7[&a⛨&7] &7Configuration, messages and menus reloaded.'
+  reload-busy: '&7[&c⛨&7] &7A reload is already in progress.'
+  reload-failed: '&7[&c⛨&7] &7Reload failed ({reason}). Previous settings remain active. Check the configuration files.'
+  reload-restart-required: '&7[&c⛨&7] &7Nothing was reloaded. Restart required for changed settings: {keys}.'
+  prefix: '&7[&a⛨&7] &7'
+  error-prefix: '&7[&c⛨&7] &7'
+  loading: '&7[&c⛨&7] &7Clans are starting or temporarily unavailable.'
+  busy: '&7[&c⛨&7] &7Too many requests. Please try again shortly.'
+  player-only: '&7[&c⛨&7] &7Only players can use this command.'
+  no-permission: '&7[&c⛨&7] &7You do not have permission to do this.'
+  success: '&7[&a⛨&7] &7Changes saved.'
+  error: '&7[&c⛨&7] &7{reason}'
+  no-clan: '&7[&a⛨&7] &7You are not in a clan. Use &e/clan create <name> <tag>&7.'
+  confirmation: '&7[&a⛨&7] &7{confirm} &8| &7{cancel}'
+  confirmation-confirm: '&a[Confirm]'
+  confirmation-cancel: '&c[Cancel]'
+  confirmation-cancelled: '&7[&a⛨&7] &7Action cancelled.'
+  confirmation-description: '&7[&a⛨&7] &7{description}'
+  integration-unavailable: '&7[&c⛨&7] &7This feature is temporarily unavailable. Please try again shortly.'
+  teleport-started: ''
+  home-access-revoked: '&7[&c⛨&7] &7You can no longer travel to this clan home.'
+  home-status-set: '&7[&a⛨&7] &7Your clan home has been set.'
+  home-status-unset: '&7[&a⛨&7] &7Your clan home has not been set.'
+  top-title: '&7[&a⛨&7] &7Clan XP leaderboard'
+  top-row: '&7[&a⛨&7] &7&e{rank}. {name}&7 - &a{xp}&7 XP'
+  member-row: '&7[&a⛨&7] &e{name} &7- {role}'
+  help:
+  - '&7[&a⛨&7] &7&e/clan&7 - open the clan menu'
+  - '&7[&a⛨&7] &7&e/clan create <name> <tag>&7 - pay quanta from your balance'
+  - '&7[&a⛨&7] &7&e/clan invite|kick|revoke <player>&7; &eaccept|decline [clan]&7; &eleave'
+  - '&7[&a⛨&7] &7&e/clan role&7 - manage roles; &e/clan members&7; &e/clan permissions'
+  - '&7[&a⛨&7] &7&e/clan home [set|delete|status]'
+  - '&7[&a⛨&7] &7&e/clan claim create [radius]|delete|buy [count]|show'
+  - '&7[&a⛨&7] &7&e/clan rename <name>&7 - free; &e/clan tag <tag>&7 - owner only, costs quanta'
+  - '&7[&a⛨&7] &7&e/clan pvp&7; &e/clan top&7; &e/clan transferowner <player>&7; &e/clan disband'
+  - '&7[&a⛨&7] &7Any member can buy claim area with their own quanta.'
+  - '&7[&a⛨&7] &7Tag formatting: &e&&0–&&f&7, &e&&#RRGGBB&7; &e&&&&&7 means a literal ampersand.'
+  confirmation-seconds: 30
+  input-seconds: 30
+  input-too-long: '&7[&c⛨&7] &7Your input is too long.'
+  admin-result: '&7[&a⛨&7] &7{result}'
+  admin-error: '&7[&c⛨&7] &7{reason}'
+  admin-delete-confirmation: '&7[&c⛨&7] &7This permanently disbands the clan. Confirm with &e{command}&7.'
+  admin-help: '&7[&a⛨&7] &7&e/clan admin rename|tag|delete|status'
+  admin-open-usage: '&7[&a⛨&7] &7&e/tclans open <player> <clan_name>'
+  # Set a message to null to disable it completely.
+  admin-open-success: null
+  admin-open-target-offline: '&7[&c⛨&7] &7Player &e{player}&7 is not online on this server.'
+  errors:
+    INVALID_ACTION: That action is not supported.
+    INVALID_INTEGRATION_KEY: This action could not be completed. Please contact an administrator.
+    PLAYER_LOCK_FAILED: Please try this action again shortly.
+    INVALID_NAME: Names must contain 1–12 ASCII letters, digits or underscores.
+    INVALID_TAG: That clan tag is invalid.
+    INVALID_TAG_LENGTH: Tags must contain 1–12 visible characters.
+    INVALID_TAG_CHARACTER: The tag contains an unsupported or invisible character.
+    NO_PERMISSION: You do not have permission to do this.
+    NOT_MEMBER: The player is not a member of this clan.
+    NOT_FOUND: That clan or object was not found.
+    CLAN_FULL: The clan has no free member slots.
+    ALREADY_MEMBER: The player is already in a clan.
+    TAG_UNCHANGED: Your clan already uses this tag.
+    NAME_TAKEN: That clan name is already taken.
+    INVITATION_EXPIRED: That invitation is invalid or has expired.
+    PLAYER_OFFLINE: The player is not online on the network.
+    CLAN_DELETING: The clan is being disbanded.
+    NOT_READY: Clans are not ready yet.
+    DATABASE_UNAVAILABLE: Clan actions are temporarily unavailable. Please try again shortly.
+    FEATURE_NOT_CONFIGURED: This feature is currently unavailable.
+    INTEGRATION_UNAVAILABLE: This feature is temporarily unavailable. Please try again shortly.
+    SPECIFY_INVITATION: 'Choose a clan: /clan accept <name>.'
+    HOME_NOT_SET: Your clan home has not been set.
+    HOME_REQUIRES_CLAIM: Create a clan claim before setting a clan home.
+    HOME_OUTSIDE_CLAIM: The clan home must remain inside your claim. Move or remove it before shrinking the claim.
+    HOME_CLAIM_SERVER: Set the clan home on the server that hosts your clan claim.
+    CLAIM_ALREADY_EXISTS: Your clan already has a claim or a claim operation is still being completed.
+    CLAIM_WRONG_SERVER: Use this command on the server that hosts your clan claim.
+    CLAIM_NOT_SET: Your clan claim has not been created.
+    AREA_LIMIT: The selected area exceeds your clan claim budget.
+    CONFIRMATION_EXPIRED: That confirmation is invalid or has expired.
+    USAGE: Invalid syntax. Use /clan help.
+    INVALID_AMOUNT: Enter a whole amount of at least 1.
+    ALREADY_OWNER: The player is already the clan owner.
+    CLAN_NOT_ACTIVE: The clan does not exist or is being disbanded.
+    INVITE_COOLDOWN: Please wait before sending another invitation.
+    INVITE_EXPIRED: That invitation is invalid or has expired.
+    LAST_ROLE: The clan must keep at least one regular role.
+    NUMERIC_CAPACITY: That amount is too large. Enter a smaller amount.
+    OPERATION_CONFLICT: This action could not be completed. Please contact an administrator.
+    OPERATION_PENDING: Please try this action again shortly.
+    OWNER_CANNOT_LEAVE: Transfer ownership before leaving the clan.
+    OWNER_ONLY: Only the clan owner can do this.
+    OWNER_PROTECTED: The owner role cannot be deleted or demoted.
+    ROLE_HIERARCHY: Your role does not allow this change.
+    ROLE_LIMIT: The clan has reached its role limit.
+    INVALID_ROLE: The role settings are invalid.
+    ROLE_NOT_FOUND: That role was not found.
+    STALE_VERSION: The clan changed. Reopen the menu and try again.
+    TARGET_OFFLINE: The player is not online on the network.
+    TARGET_REQUIRED: Specify a target player or clan.
+    INVALID_INPUT: Invalid input. Check the command and number format.
+    OPERATION_FAILED: The operation failed. Contact an administrator with the action details.
+    PLAYERPOINTS_NOT_CONFIGURED: Quanta payments are temporarily unavailable. Please try again shortly.
+    HUSKHOMES_NETWORK_NOT_READY: Clan home travel is temporarily unavailable. Please try again shortly.
+    CLAIM_NOT_VERIFIED: Your clan claim is temporarily unavailable. Please try again shortly.
+    CLAIM_CONFLICT: The new claim boundary overlaps another claim.
+    INVALID_BOUNDS: The claim size or position is invalid.
+    IN_COMBAT: You cannot use your clan home while in combat.
+    COMBAT_INTEGRATION_UNAVAILABLE: Clan home travel is temporarily unavailable. Please try again shortly.
+    CLAIM_WORLD_NOT_ALLOWED: Clan claims are not allowed in this world.
+    CLAIM_WORLD_DISABLED: Clan claims are not allowed in this world.
+    INSUFFICIENT_POINTS: You do not have enough quanta for this action.
+    PAYMENT_PENDING: Your previous action is still being processed. Please wait a moment.
+    PAYMENT_UNCERTAIN: This action needs staff attention. Please contact a staff member before trying again.
+    CLAIM_BUSY: Your clan claim is being updated. Please try again shortly.
+    CLAIM_HOST_OFFLINE: Your clan claim server is currently unavailable. Please try again later.
+    CLAIM_SERVER: Use this command on the server that hosts your clan claim.
+  created: '&7[&a⛨&7] &7Your clan &e{clan}&7 has been created for &a{cost}&7 quanta.'
+  payment-busy: '&7[&c⛨&7] &7Your previous action is still being processed. Please wait a moment.'
+  payment-unavailable: '&7[&c⛨&7] &7Quanta payments are temporarily unavailable. Please try again shortly.'
+  payment-insufficient: '&7[&c⛨&7] &7You do not have enough quanta for this action.'
+  payment-uncertain: '&7[&c⛨&7] &7This action needs staff attention. Please contact a staff member before trying again.'

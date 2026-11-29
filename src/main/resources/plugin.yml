@@ -1,0 +1,85 @@
+# Grant command permissions explicitly through your permissions plugin.
+name: TwilightClans
+version: ${project.version}
+main: com.tclans.TwilightClans
+api-version: '26.3'
+description: Network-wide clans and native TwilightClaims integration for Twilight Time.
+authors:
+- TwilightTime
+depend:
+- TwilightClaims
+- PlayerPoints
+softdepend:
+- HuskHomes
+- CombatLogX
+- PlaceholderAPI
+commands:
+  clan:
+    description: Twilight Time clans
+    aliases:
+    - clans
+    - tclans
+    usage: /clan help
+permissions:
+  twilight.clans.use:
+    default: false
+  twilight.clans.admin:
+    description: Administrative clan operations and opening read-only rosters for online players.
+    default: false
+  twilight.clans.reload:
+    description: Safely reload TwilightClans configuration, messages and menus.
+    default: false
+  twilight.clans.create:
+    default: false
+  twilight.clans.invite:
+    default: false
+  twilight.clans.revoke:
+    default: false
+  twilight.clans.accept:
+    default: false
+  twilight.clans.decline:
+    default: false
+  twilight.clans.members:
+    default: false
+  twilight.clans.permissions:
+    default: false
+  twilight.clans.leave:
+    default: false
+  twilight.clans.kick:
+    default: false
+  twilight.clans.transferowner:
+    default: false
+  twilight.clans.rename:
+    default: false
+  twilight.clans.tag:
+    default: false
+  twilight.clans.pvp:
+    default: false
+  twilight.clans.top:
+    default: false
+  twilight.clans.disband:
+    default: false
+  twilight.clans.roles:
+    default: false
+  twilight.clans.roles.edit:
+    default: false
+  twilight.clans.roles.assign:
+    default: false
+  twilight.clans.home:
+    default: false
+  twilight.clans.home.set:
+    default: false
+  twilight.clans.home.delete:
+    default: false
+  twilight.clans.home.status:
+    default: false
+  twilight.clans.claim:
+    default: false
+  twilight.clans.claim.create:
+    default: false
+  twilight.clans.claim.delete:
+    default: false
+  twilight.clans.claim.buy:
+    default: false
+  twilight.clans.claim.show:
+    default: false

@@ -1,0 +1,101 @@
+# English server defaults. Customize messages and layouts here.
+title: '&8Clan'
+size: 54
+items:
+  status:
+    slot: 4
+    material: NETHER_STAR
+    name: '&6{name} {tag}'
+    lore:
+    - '&7XP: {xp}'
+    - '&7Members: &e{members}'
+    - '&7Your role: &e{role}'
+    action: view:members
+  members:
+    slot: 19
+    material: PLAYER_HEAD
+    name: '&eMembers'
+    lore:
+    - '&7Click to view members'
+    action: view:members
+  permissions:
+    slot: 20
+    material: BOOK
+    name: '&eYour permissions'
+    action: view:permissions
+  roles:
+    slot: 21
+    material: NAME_TAG
+    name: '&eManage roles'
+    lore:
+    - '&7Only the owner can edit roles'
+    - '&7Create: /clan role create <id> <priority> <name>'
+    action: view:roles
+  rename:
+    slot: 28
+    material: ANVIL
+    name: '&eRename clan'
+    lore:
+    - '&7/clan rename <name>'
+    permission: RENAME
+    action: prompt:/clan rename <name>
+  home:
+    slot: 29
+    material: ENDER_PEARL
+    name: '&eClan home'
+    lore:
+    - '&7Click to teleport'
+    - '&7Set inside your claim: /clan home set'
+    action: command:clan home
+  claim:
+    slot: 30
+    material: GRASS_BLOCK
+    name: '&eClaim budget: &a{area}&e blocks'
+    lore:
+    - '&7Used: &e{area-used}&7 blocks'
+    - '&7Available: &a{area-free}&7 blocks'
+    - '&7Create around your position'
+    - '&7Edit with your existing TClaim shovel'
+    - '&7/clan claim delete'
+    permission: MANAGE_CLAIM
+    action: command:clan claim create
+  claim-show:
+    slot: 35
+    material: SHROOMLIGHT
+    name: '&eShow clan claim boundary'
+    action: command:clan claim show
+  area:
+    slot: 31
+    material: MAP
+    name: '&eExpand claim budget'
+    lore:
+    - '&a{area-price}&7 quanta for &a{area-increment}&7 blocks'
+    - '&7Paid from your own balance'
+    action: command:clan claim buy
+  pvp:
+    slot: 32
+    material: IRON_SWORD
+    name: '&eFriendly fire: {pvp}'
+    permission: TOGGLE_PVP
+    action: command:clan pvp
+  top:
+    slot: 33
+    material: GOLD_BLOCK
+    name: '&eClan XP leaderboard'
+    action: view:top
+  disband:
+    slot: 49
+    material: BARRIER
+    name: '&cDisband clan'
+    owner-only: true
+    action: command:clan disband
+  tag:
+    slot: 22
+    material: NAME_TAG
+    name: '&eChange clan tag'
+    lore:
+    - '&7Cost: &a{tag-cost}&7 quanta'
+    - '&7Only the clan owner can change the tag'
+    - '&7/clan tag <tag>'
+    owner-only: true
+    action: prompt:/clan tag <tag>

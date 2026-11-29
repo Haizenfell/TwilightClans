@@ -1,0 +1,22 @@
+# English server defaults. Customize messages and layouts here.
+formats:
+  date: yyyy-MM-dd HH:mm
+  zone: UTC
+  locale: en-US
+labels:
+  enabled: Enabled
+  disabled: Disabled
+  unknown-role: '?'
+disabled:
+  material: GRAY_DYE
+  color: '#888888'
+  lore: '&7You do not have permission'
+permission-labels:
+  INVITE: Invite members
+  KICK: Kick lower-ranked members
+  ASSIGN_ROLE: Assign permitted roles
+  TOGGLE_PVP: Toggle friendly fire
+  SET_HOME: Manage clan home
+  MANAGE_CLAIM: Manage clan claim
+  RENAME: Rename clan
+  CONFIGURE: Configure clan settings

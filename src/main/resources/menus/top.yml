@@ -1,0 +1,80 @@
+# English server defaults. Customize messages and layouts here.
+title: '&8Clan leaderboard — {page}/{pages}'
+size: 54
+page-size: 45
+content-slots:
+- 0
+- 1
+- 2
+- 3
+- 4
+- 5
+- 6
+- 7
+- 8
+- 9
+- 10
+- 11
+- 12
+- 13
+- 14
+- 15
+- 16
+- 17
+- 18
+- 19
+- 20
+- 21
+- 22
+- 23
+- 24
+- 25
+- 26
+- 27
+- 28
+- 29
+- 30
+- 31
+- 32
+- 33
+- 34
+- 35
+- 36
+- 37
+- 38
+- 39
+- 40
+- 41
+- 42
+- 43
+- 44
+navigation:
+  previous:
+    slot: 45
+    material: ARROW
+    name: '&ePrevious page'
+    lore:
+    - '&7Page &e{page}&7 of &e{pages}'
+  back:
+    slot: 49
+    material: COMPASS
+    name: '&eMain menu'
+    action: view:main
+  next:
+    slot: 53
+    material: ARROW
+    name: '&eNext page'
+    lore:
+    - '&7Page &e{page}&7 of &e{pages}'
+styles:
+  top:
+    material: GOLD_INGOT
+    name: '&e{rank}. {name}'
+    lore:
+    - '{tag}'
+    - '&7Experience: &a{xp}&7 XP'
+    - '&7Click to view clan members'
+  empty:
+    material: GRAY_STAINED_GLASS_PANE
+    name: '&7No entries yet'
+    lore: []

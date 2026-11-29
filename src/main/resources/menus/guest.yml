@@ -1,0 +1,29 @@
+# English server defaults. Customize messages and layouts here.
+title: '&8Twilight Time Clans'
+size: 27
+items:
+  create:
+    slot: 11
+    material: EMERALD
+    name: '&eCreate a clan'
+    lore:
+    - '&7Cost: &a{creation-cost}&7 quanta'
+    - '&7Choose a name and a tag'
+    - '&7Click for the creation command'
+    action: 'prompt:&e/clan create <name> <tag>&7; example: &e/clan create Clan_Gods &&aGods'
+  invitations:
+    slot: 13
+    material: WRITABLE_BOOK
+    name: '&eAccept an invitation'
+    lore:
+    - '&7One invitation: /clan accept'
+    - '&7Several invitations: /clan accept <clan>'
+    - '&7Decline: /clan decline <clan>'
+    action: prompt:&e/clan accept [clan]&7 to accept; &e/clan decline [clan]&7 to decline
+  top:
+    slot: 15
+    material: GOLD_BLOCK
+    name: '&eClan leaderboard'
+    lore:
+    - '&7Ranked by clan XP'
+    action: view:top
