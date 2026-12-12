@@ -55,6 +55,17 @@ public final class ReloadConfiguration {
                 defaults.load(input);
             }
         }
+        // Existing config files override bundled messages. Update only their stock shield in memory.
+        ConfigurationSection messages = candidate.getConfigurationSection("messages");
+        if (messages != null) {
+            for (var entry : messages.getValues(false).entrySet()) {
+                if (entry.getValue() instanceof String template) {
+                    String path = "messages." + entry.getKey();
+                    String updated = Texts.updateLegacyShield(template, defaults.getString(path));
+                    if (!template.equals(updated)) candidate.set(path, updated);
+                }
+            }
+        }
         // An explicit role collection is complete, as at initial startup. Do not resurrect deleted templates.
         if (candidate.isConfigurationSection("roles")) defaults.set("roles", null);
         candidate.setDefaults(defaults);

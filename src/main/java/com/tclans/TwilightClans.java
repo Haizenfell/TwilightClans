@@ -73,6 +73,7 @@ public final class TwilightClans extends JavaPlugin {
     private final Map<UUID,AtomicLong> harvest = new ConcurrentHashMap<>();
     private final AtomicBoolean flushing = new AtomicBoolean();
     private final AtomicBoolean presenceRunning = new AtomicBoolean();
+    private final AtomicBoolean readingNotices = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile List<Clan> leaderboard = List.of();
 
@@ -421,6 +422,28 @@ public final class TwilightClans extends JavaPlugin {
         }
         refreshPlayers(active.stream().filter(id->!membershipVerified(id)).limit(32).toList()).exceptionally(error->null);
     }
+
+    private void deliverPlayerNotices() {
+        if(!acceptingActions() || sessions.isEmpty() || !readingNotices.compareAndSet(false,true))return;
+        work.submit(()->service.takePlayerNotices(nodeId)).whenComplete((notices,failure)->main(()->{
+            try {
+                if(failure!=null){
+                    trace("Player notice fetch failed: "+rootCause(failure).getClass().getSimpleName());
+                    return;
+                }
+                for(ClanService.PlayerNotice notice:notices){
+                    PresenceService.Session current=sessions.get(notice.player());
+                    if(current==null || !current.sessionId().equals(notice.session()))continue;
+                    Player player=Bukkit.getPlayer(notice.player());
+                    if(player==null || !player.isOnline())continue;
+                    Component actor=Component.text(notice.actor());
+                    texts.send(player,notice.messageKey(),Map.of("clan",Component.text(notice.clan()),"player",actor,"actor",actor));
+                }
+            } finally {
+                readingNotices.set(false);
+            }
+        }));
+    }
     public void harvest(UUID clan) { if(acceptingActions())harvest.computeIfAbsent(clan,id->new AtomicLong()).incrementAndGet(); }
     public void flushHarvest() {
         if (!ready() || !flushing.compareAndSet(false,true)) return;
@@ -521,13 +544,22 @@ public final class TwilightClans extends JavaPlugin {
     public void failure(UUID player,Throwable error) {
         Throwable cause=rootCause(error);
         if(cause instanceof RejectedExecutionException){send(player,"busy");return;}
-        String code=cause instanceof ClanException ce?ce.code():cause instanceof IllegalArgumentException||cause instanceof ArithmeticException?"INVALID_INPUT":cause instanceof java.sql.SQLException?"DATABASE_UNAVAILABLE":"OPERATION_FAILED";
+        String code=failureCode(cause);
         if(code.equals("DATABASE_UNAVAILABLE")){if(network!=null)network.invalidateTrust("SQL operation failed");if(cache!=null)cache.invalidateAll();known.clear();}
         trace("Player action failed: player="+player+" code="+code+" cause="+cause);
-        String reason=getConfig().getString("messages.errors."+code,getConfig().getString("messages.errors.OPERATION_FAILED","Something went wrong. Please try again later."));
-        if(reason.isBlank())return;
-        send(player,"error",Map.of("reason",Component.text(reason)));
+        main(() -> {
+            Player recipient = Bukkit.getPlayer(player);
+            if (recipient != null) texts.sendError(recipient, "error", code);
+        });
+    }
 
+    public static String failureCode(Throwable error) {
+        Throwable cause = rootCause(error);
+        if (cause instanceof ClanException failure) return failure.code();
+        if (cause instanceof RejectedExecutionException) return "OPERATION_PENDING";
+        if (cause instanceof IllegalArgumentException || cause instanceof ArithmeticException) return "INVALID_INPUT";
+        if (cause instanceof java.sql.SQLException) return "DATABASE_UNAVAILABLE";
+        return "OPERATION_FAILED";
     }
     public void send(UUID player,String message){send(player,message,Map.of());}
     public void send(UUID player,String message,Map<String,Component> vars){
@@ -539,6 +571,7 @@ public final class TwilightClans extends JavaPlugin {
         List<BukkitTask> tasks=new ArrayList<>();
         try{
             tasks.add(timer(this::presenceTick,config.getInt("sync.presence-seconds",15)));
+            tasks.add(timer(this::deliverPlayerNotices,1));
             tasks.add(timer(this::flushHarvest,config.getInt("sync.harvest-flush-seconds",900)));
             tasks.add(timer(this::refreshTop,30));
             tasks.add(timer(this::successionTick,config.getInt("sync.inactivity-check-seconds",3600)));

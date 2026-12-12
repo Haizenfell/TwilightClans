@@ -328,7 +328,7 @@ public final class NetworkSync implements AutoCloseable {
             if (now - lastTrimAt > 60_000) {
                 long cutoff = Math.max(0, redis.time().stream().findFirst().map(Long::parseLong).orElseThrow() * 1000 - config.retention().toMillis());
                 redis.xtrim(config.stream(), XTrimParams.xTrimParams().minId(cutoff + "-0").approximateTrimming());
-                pruneOutbox(now - config.retention().toMillis()); lastTrimAt = now;
+                pruneOutbox(now); lastTrimAt = now;
             }
             return true;
         } catch (Exception failure) {
@@ -420,10 +420,16 @@ public final class NetworkSync implements AutoCloseable {
         }
     }
 
-    private void pruneOutbox(long cutoff) throws SQLException {
-        try (Connection connection = database.getConnection(); PreparedStatement statement = PresenceService.prepare(connection,
-                "DELETE FROM tc_outbox WHERE published_at IS NOT NULL AND published_at<? LIMIT 1000")) {
-            statement.setLong(1, cutoff); statement.executeUpdate();
+    private void pruneOutbox(long now) throws SQLException {
+        try (Connection connection = database.getConnection()) {
+            try(PreparedStatement statement = PresenceService.prepare(connection,
+                    "DELETE FROM tc_outbox WHERE published_at IS NOT NULL AND published_at<? LIMIT 1000")){
+                statement.setLong(1, now-config.retention().toMillis()); statement.executeUpdate();
+            }
+            // Hosts that went offline before reading their queued chat notices need no offline mailbox.
+            try(PreparedStatement expired=PresenceService.prepare(connection,"DELETE FROM tc_player_notices WHERE expires_at<=? LIMIT 1000")){
+                expired.setLong(1,now);expired.executeUpdate();
+            }
         }
     }
 

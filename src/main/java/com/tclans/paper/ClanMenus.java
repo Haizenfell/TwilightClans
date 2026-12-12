@@ -3,6 +3,7 @@ package com.tclans.paper;
 import com.tclans.TwilightClans;
 import com.tclans.domain.*;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -33,18 +34,26 @@ import java.util.regex.Pattern;
 /** Presentation only: every resource change is authorized again by commands and the JDBC service. */
 public final class ClanMenus implements Listener, AutoCloseable {
     private static final List<String> LIST_SCREENS=List.of("members","assign","roles","permissions","role","top","roster");
+    private static final List<String> PODIUM_STYLES=List.of("first","second","third");
     private static final Set<String> ALL_SCREENS=Set.of("main","guest","members","assign","roles","permissions","role","top","roster");
+    private static final Set<String> CLAN_COMMANDS=Set.of("clan","clans","tclans","twilightclans:clan","twilightclans:clans","twilightclans:tclans");
+    private static final String PVP_COOLDOWN="pvp-cooldown";
     private static final Set<String> MEMBER_ICONS=Set.of("menu-styles.members.member.material","menu-styles.assign.member.material","menu-styles.roster.member.material");
     private static final PlainTextComponentSerializer PLAIN=PlainTextComponentSerializer.plainText();
     private static final Pattern TOKEN=Pattern.compile("\\{([a-zA-Z0-9_-]+)}");
     private final TwilightClans plugin;
     private final YamlConfiguration config;
     private final DateTimeFormatter dates;
+    private final List<String> disabledLore;
+    private final TextColor disabledColor;
     private ChatPrompts prompts;
     private boolean closed;
     private final Map<UUID,UUID> rosterRequests=new HashMap<>();
     private final Map<String,List<Integer>> positions=new HashMap<>();
     private final Map<String,MenuMaterial.Spec> itemTypes=new HashMap<>();
+    private final Map<String,ItemFlag[]> itemFlags=new HashMap<>();
+    private final Map<String,String> customModels=new HashMap<>();
+    private final Set<String> timedItems=new HashSet<>(),automaticCooldownLore=new HashSet<>();
     private final Map<UUID,Menu> animatedMenus=new HashMap<>();
     private final Map<UUID,Clan> animationClans=new HashMap<>();
     private final Set<UUID> missingClans=new HashSet<>();
@@ -59,9 +68,10 @@ public final class ClanMenus implements Listener, AutoCloseable {
     private record Layout(int size,List<Integer> content,int pageSize) {}
     private static final class Menu implements InventoryHolder {
         final UUID owner;final ClanMenus renderer;final Map<Integer,Consumer<Player>> clicks=new HashMap<>();Inventory inventory;
-        final Player viewer;final Map<Integer,Icon> dynamic=new HashMap<>();final Map<UUID,Clan> sources=new HashMap<>();long frame;
+        final Player viewer;final String screen;final Map<Integer,Icon> dynamic=new HashMap<>();final Map<UUID,Clan> sources=new HashMap<>();long frame;
+        UUID mainClanId;long cooldownSeconds;
         RosterGrant rosterGrant;
-        Menu(Player viewer,ClanMenus renderer){this.owner=viewer.getUniqueId();this.viewer=viewer;this.renderer=renderer;}
+        Menu(Player viewer,ClanMenus renderer,String screen){this.owner=viewer.getUniqueId();this.viewer=viewer;this.renderer=renderer;this.screen=screen;}
         @Override public Inventory getInventory(){return inventory;}
     }
 
@@ -74,6 +84,9 @@ public final class ClanMenus implements Listener, AutoCloseable {
         config=configuration;
         dates=DateTimeFormatter.ofPattern(config.getString("formats.date"),Locale.forLanguageTag(config.getString("formats.locale")))
                 .withZone(ZoneId.of(config.getString("formats.zone")));
+        disabledLore=readDisabledLore(config.get("disabled.lore"));
+        disabledColor=TextColor.fromHexString(config.getString("disabled.color",""));
+        if(disabledColor==null)throw invalid("disabled.color must be #RRGGBB");
         validate();
     }
     /** File I/O only; callers may load this candidate on a worker before validating on Paper. */
@@ -90,6 +103,8 @@ public final class ClanMenus implements Listener, AutoCloseable {
     }
     private void validate(){
         for(String screen:ALL_SCREENS)if(!config.isString("titles."+screen))throw invalid("Missing title: "+screen);
+        for(String path:List.of("labels.pvp-ready","pvp-cooldown-lore"))
+            if(config.contains(path)&&!config.isString(path))throw invalid("Expected text at "+path);
         fixedLayout("main");fixedLayout("guest");
         for(String screen:LIST_SCREENS){
             Layout layout=layout(screen);Set<Integer> used=new HashSet<>(layout.content());
@@ -105,13 +120,40 @@ public final class ClanMenus implements Listener, AutoCloseable {
                 if(!action.equals("delete")&&!config.isString(path+".prompt"))throw invalid("Missing role prompt: "+path);
             }
             String row=switch(screen){case "members","assign","roster"->"member";case "roles"->"role";case "permissions","role"->"permission";default->screen;};
-            validateStyle(stylePath(screen,row));validateStyle(stylePath(screen,"empty"));
-            if(row.equals("permission")){material(stylePath(screen,row)+".enabled-material");material(stylePath(screen,row)+".disabled-material");}
+            String rowPath=stylePath(screen,row);
+            validateStyle(rowPath);validateStyle(stylePath(screen,"empty"));
+            if(screen.equals("top"))validatePodiumStyles(rowPath);
+            if(row.equals("permission")){
+                for(String state:List.of("enabled","disabled")){
+                    String variant=rowPath+"."+state;
+                    material(variant+"-material");
+                    validateCustomModel(variant+"-material",variant+"-custom-model-data");
+                }
+            }
             validateItems(screen,layout.size(),used,false);
         }
         material("disabled.material");
-        if(TextColor.fromHexString(config.getString("disabled.color",""))==null)throw invalid("disabled.color must be #RRGGBB");
+        validateCustomModel("disabled","disabled.custom_model_data");
         for(ClanPermission permission:ClanPermission.values())if(!config.isString("permission-labels."+permission.name()))throw invalid("Missing permission label: "+permission);
+    }
+    private void validatePodiumStyles(String basePath){
+        Map<String,Object> base=config.getConfigurationSection(basePath).getValues(false);
+        for(String place:PODIUM_STYLES){
+            String path=stylePath("top",place);
+            if(config.contains(path)&&!config.isConfigurationSection(path))throw invalid("Expected an item style at "+path);
+            base.forEach((key,value)->config.addDefault(path+"."+key,value));
+            validateStyle(path);
+        }
+    }
+    private static List<String> readDisabledLore(Object value){
+        if(value instanceof String line)return List.of(line);
+        if(!(value instanceof List<?> lines))throw invalid("Expected text or a list of lines at disabled.lore");
+        List<String> result=new ArrayList<>(lines.size());
+        for(Object entry:lines){
+            if(!(entry instanceof String line))throw invalid("Expected a text line at disabled.lore");
+            result.add(line);
+        }
+        return List.copyOf(result);
     }
     private void fixedLayout(String screen){
         int size=config.getInt(screen+".size");validateSize(size,screen);
@@ -130,6 +172,17 @@ public final class ClanMenus implements Listener, AutoCloseable {
             String path=root+"."+id;
             if(!config.isConfigurationSection(path))throw invalid("Invalid item: "+path);
             validateStyle(path);
+            if(screen.equals("main")){
+                String placeholder="{"+PVP_COOLDOWN+"}";
+                boolean explicit=config.getString(path+".name").contains(placeholder)
+                        ||config.getStringList(path+".lore").stream().anyMatch(line->line.contains(placeholder));
+                String action=config.getString(path+".action","");
+                if(explicit)timedItems.add(path);
+                else if(action.startsWith("command:")&&friendlyFireCommand(action.substring(8))){
+                    timedItems.add(path);
+                    automaticCooldownLore.add(path);
+                }
+            }
             boolean filler=config.getString(path+".action","").isEmpty();
             if(screen.equals("roster")&&!filler)throw invalid("Roster items must be read-only fillers: "+path);
             for(int slot:slots(path,size)){
@@ -141,6 +194,9 @@ public final class ClanMenus implements Listener, AutoCloseable {
     }
     private void validateStyle(String path){
         material(path+".material");
+        validateCustomModel(path,path+".custom_model_data");
+        String flagsPath=path+".item_flags";
+        if(config.contains(flagsPath))itemFlags.put(path,parseItemFlags(config.get(flagsPath),flagsPath));
         if(!config.isString(path+".name"))throw invalid("Missing item name: "+path);
         for(String flag:List.of("hide_tooltip","visible","owner-only"))
             if(config.contains(path+"."+flag)&&!config.isBoolean(path+"."+flag))throw invalid("Expected boolean: "+path+"."+flag);
@@ -148,10 +204,44 @@ public final class ClanMenus implements Listener, AutoCloseable {
         if(config.contains(path+".admin-name")&&!config.isString(path+".admin-name"))throw invalid("Expected admin button name: "+path);
         validateAction(config.getString(path+".action",""));
     }
+    private void validateCustomModel(String styleOrMaterialOverride,String path){
+        Object value=config.get(path);
+        if(value==null)return;
+        if(!(value instanceof String model)||model.isBlank())throw invalid("Expected a nonblank string at "+path);
+        // The item's custom model data is sent with Minecraft's length-limited UTF-8 string codec.
+        if(model.length()>32767)throw invalid("Model string exceeds 32767 characters at "+path);
+        customModels.put(styleOrMaterialOverride,model);
+    }
+    private static ItemFlag[] parseItemFlags(Object value,String path){
+        if(!(value instanceof List<?> entries))throw invalid("Expected a list of item flags at "+path);
+        EnumSet<ItemFlag> flags=EnumSet.noneOf(ItemFlag.class);
+        for(Object entry:entries){
+            if(!(entry instanceof String name))throw invalid("Expected an item flag name at "+path);
+            try{
+                flags.add(ItemFlag.valueOf(name.strip().toUpperCase(Locale.ROOT)));
+            }catch(IllegalArgumentException unknown){
+                throw invalid("Unknown item flag '"+name+"' at "+path);
+            }
+        }
+        return flags.toArray(ItemFlag[]::new);
+    }
     private void validateAction(String action){
         if(action.isEmpty()||action.startsWith("command:")||action.startsWith("prompt:"))return;
+        if(action.startsWith("suggest:")){
+            suggestedCommand(action.substring("suggest:".length()));
+            return;
+        }
         if(action.startsWith("view:")&&ALL_SCREENS.contains(action.substring(5)))return;
         throw invalid("Unsupported menu action: "+action);
+    }
+    private static String suggestedCommand(String input){
+        if(input.chars().anyMatch(c->c<32||c==127||c=='\u00a7'))
+            throw invalid("suggest: requires a single line of valid chat text");
+        String command=input.stripLeading();
+        if(!command.startsWith("/"))command="/"+command;
+        if(command.length()<2||Character.isWhitespace(command.charAt(1)))
+            throw invalid("suggest: requires a command name");
+        return command;
     }
     private Layout layout(String screen){
         String path="screens."+screen;int size=config.getInt(path+".size",config.getInt("lists.size"));validateSize(size,path);
@@ -197,13 +287,42 @@ public final class ClanMenus implements Listener, AutoCloseable {
         fixedItems(player,menu,"guest",null);openMenu(menu);
     }
     private Menu create(Player player,int size,String screen,Map<String,Component> vars){
-        Menu menu=new Menu(player,this);menu.inventory=Bukkit.createInventory(menu,size,menuText(plugin.texts().format(config.getString("titles."+screen),vars)));return menu;
+        Menu menu=new Menu(player,this,screen);menu.inventory=Bukkit.createInventory(menu,size,menuText(plugin.texts().format(config.getString("titles."+screen),vars)));return menu;
+    }
+    private Menu openMainMenu(Player player){
+        return player.getOpenInventory().getTopInventory().getHolder() instanceof Menu menu
+                &&menu.renderer==this&&menu.viewer==player&&menu.screen.equals("main")?menu:null;
+    }
+    /** Capture this view before SQL runs so completing a toggle cannot reopen a closed or replaced menu. */
+    Consumer<Clan> friendlyFireRefresh(Player player){
+        Menu menu=openMainMenu(player);
+        if(menu==null)return ignored->{};
+        return committed->{
+            if(closed||plugin.menus()!=this||!player.isOnline()||!player.hasPermission(CommandPermissions.PREFIX+"use")
+                    ||openMainMenu(player)!=menu)return;
+            if(!committed.id().equals(menu.mainClanId))return;
+            Clan current=plugin.cached(menu.owner).orElse(committed);
+            if(!current.id().equals(committed.id()))return;
+            if(committed.version()>current.version())current=committed;
+            if(current.version()<=menu.sources.get(menu.mainClanId).version()||current.status()!=Clan.Status.ACTIVE||!current.members().containsKey(menu.owner))return;
+            renderMain(menu,current);
+            trackAnimation(menu);
+        };
+    }
+    private void renderMain(Menu menu,Clan clan){
+        menu.mainClanId=clan.id();
+        menu.sources.put(clan.id(),clan);
+        menu.cooldownSeconds=clan.friendlyFireCooldownSeconds(System.currentTimeMillis());
+        menu.inventory.clear();
+        menu.clicks.clear();
+        menu.dynamic.clear();
+        fixedItems(menu.viewer,menu,"main",clan);
     }
     private void show(Player player,String screen,int requested,Clan clan,String roleId){
         if(closed||plugin.menus()!=this||!plugin.acceptingActions()||!player.isOnline()||!access(player,screen))return;
         if(!screen.equals("top")&&(clan==null||clan.status()!=Clan.Status.ACTIVE)){showGuest(player);return;}
         if(screen.equals("main")){
-            Menu menu=create(player,config.getInt("main.size"),screen,variables(player,clan));menu.sources.put(clan.id(),clan);fixedItems(player,menu,"main",clan);openMenu(menu);return;
+            Menu menu=create(player,config.getInt("main.size"),screen,variables(player,clan));renderMain(menu,clan);openMenu(menu);return;
         }
         if(screen.equals("role")&&(roleId==null||!clan.roles().containsKey(roleId))){plugin.failure(player.getUniqueId(),new ClanException("ROLE_NOT_FOUND"));return;}
         Layout layout=layout(screen);
@@ -220,7 +339,8 @@ public final class ClanMenus implements Listener, AutoCloseable {
         Menu menu=create(player,layout.size(),screen,base);
         if(clan!=null)menu.sources.put(clan.id(),clan);
         for(int n=0;n<layout.pageSize()&&start+n<entries.size();n++){
-            Object value=entries.get(start+n);Map<String,Component> vars=new HashMap<>(base);vars.put("rank",Component.text(start+n+1));
+            int rank=start+n+1;
+            Object value=entries.get(start+n);Map<String,Component> vars=new HashMap<>(base);vars.put("rank",Component.text(rank));
             String style;boolean disabled=false;String override=null;Consumer<Player> click=null;
             if(value instanceof Clan.Member member){
                 style=stylePath(screen,"member");Clan.Role role=clan.roles().get(member.role());
@@ -234,13 +354,15 @@ public final class ClanMenus implements Listener, AutoCloseable {
             }else if(value instanceof ClanPermission permission){
                 style=stylePath(screen,"permission");boolean granted=screen.equals("permissions")?clan.permits(player.getUniqueId(),permission):clan.roles().get(roleId).owner()||clan.roles().get(roleId).permissions().contains(permission);
                 boolean editable=screen.equals("role")&&player.hasPermission(CommandPermissions.PREFIX+"roles.edit")&&clan.owner().equals(player.getUniqueId())&&!clan.roles().get(roleId).owner();
-                vars.put("permission-id",Component.text(permission.name()));vars.put("permission-name",Component.text(config.getString("permission-labels."+permission.name())));
-                vars.put("state",Component.text(config.getString(granted?"labels.enabled":"labels.disabled")));
+                vars.put("permission-id",Component.text(permission.name()));
+                vars.put("permission-name",menuLabel("permission-labels."+permission.name(),permission.name()));
+                vars.put("state",stateLabel(granted));
                 override=style+(granted?".enabled-material":".disabled-material");disabled=screen.equals("role")&&!editable;
                 if(editable)click=p->togglePermission(p,clan.id(),roleId,permission);
             }else if(value instanceof Clan ranked){
                 menu.sources.put(ranked.id(),ranked);
-                style=stylePath(screen,"top");vars.put("name",Component.text(ranked.name()));vars.put("tag",Texts.tag(ranked.tag()));vars.put("xp",Component.text(ranked.xp().toBigInteger().toString()));vars.put("clan-id",Component.text(ranked.id().toString()));
+                style=stylePath(screen,rank<=PODIUM_STYLES.size()?PODIUM_STYLES.get(rank-1):"top");
+                vars.put("name",Component.text(ranked.name()));vars.put("tag",Texts.tag(ranked.tag()));vars.put("xp",Component.text(ranked.xp().toBigInteger().toString()));vars.put("clan-id",Component.text(ranked.id().toString()));
                 int topPage=page;click=p->loadRoster(p,ranked.id(),0,topPage,menu);
             }else continue;
             int slot=layout.content().get(n);place(menu,slot,styled(style,vars,disabled,override));if(click!=null&&!disabled)menu.clicks.put(slot,click);
@@ -342,7 +464,15 @@ public final class ClanMenus implements Listener, AutoCloseable {
             if(!permissions.remove(permission))permissions.add(permission);
             return plugin.service().mutate(new ClanService.Command(UUID.randomUUID(),player.getUniqueId(),fresh.id(),ClanService.Action.PUT_ROLE,null,
                     plugin.json.toJson(new Clan.Role(role.id(),role.name(),role.priority(),permissions,role.owner())),null,false));
-        },result->{plugin.changed(result.clan());show(player,"role",0,result.clan(),roleId);});
+        }, result -> {
+            Clan clan = result.clan();
+            plugin.changed(clan);
+            boolean granted = clan.roles().get(roleId).permissions().contains(permission);
+            plugin.texts().send(player, granted ? "role-permission-granted" : "role-permission-revoked",
+                    Map.of("clan", Component.text(clan.name()), "role", Component.text(roleId),
+                            "permission", Component.text(permission.name())));
+            show(player, "role", 0, clan, roleId);
+        });
     }
     private void roleActions(Player player,Menu menu,Clan clan,String roleId,Map<String,Component> vars){
         Clan.Role role=clan.roles().get(roleId);
@@ -372,7 +502,20 @@ public final class ClanMenus implements Listener, AutoCloseable {
             Clan.Role updated=new Clan.Role(old.id(),name,priority,old.permissions(),old.owner());
             return plugin.service().mutate(new ClanService.Command(UUID.randomUUID(),player.getUniqueId(),clanId,
                     ClanService.Action.PUT_ROLE,null,plugin.json.toJson(updated),null,false));
-        },result->{plugin.changed(result.clan());if(action.equals("delete"))show(player,"roles",0,result.clan(),null);else show(player,"role",0,result.clan(),roleId);});
+        }, result -> {
+            Clan clan = result.clan();
+            plugin.changed(clan);
+            if (action.equals("delete")) {
+                plugin.texts().send(player, "role-deleted", Map.of("clan", Component.text(clan.name()), "role", Component.text(roleId)));
+                show(player, "roles", 0, clan, null);
+                return;
+            }
+            Clan.Role role = clan.roles().get(roleId);
+            plugin.texts().send(player, action.equals("rename") ? "role-renamed" : "role-priority-set",
+                    Map.of("clan", Component.text(clan.name()), "role", Component.text(roleId),
+                            "name", Component.text(role.name()), "priority", Component.text(role.priority())));
+            show(player, "role", 0, clan, roleId);
+        });
     }
     private void fixedItems(Player player,Menu menu,String screen,Clan clan){
         fixedItems(player,menu,screen,clan,variables(player,clan));
@@ -409,18 +552,37 @@ public final class ClanMenus implements Listener, AutoCloseable {
     private MenuMaterial.Spec type(Icon icon){return material(icon.disabled()?"disabled.material":icon.override()==null?icon.path()+".material":icon.override());}
     private void place(Menu menu,int slot,Icon icon){
         menu.inventory.setItem(slot,paint(menu,icon));
-        if(type(icon).kind()==MenuMaterial.Kind.STATIC)menu.dynamic.remove(slot);else menu.dynamic.put(slot,icon);
+        if(type(icon).kind()!=MenuMaterial.Kind.STATIC||timedItems.contains(icon.path()))menu.dynamic.put(slot,icon);else menu.dynamic.remove(slot);
     }
     private ItemStack paint(Menu menu,Icon icon){
         String path=icon.path();Map<String,Component> vars=icon.vars();boolean disabled=icon.disabled();
-        Component title=icon.title()==null?plugin.texts().format(config.getString(path+".name"),vars):icon.title();List<Component> lore=new ArrayList<>();
-        for(String line:config.getStringList(path+".lore"))lore.add(plugin.texts().format(line,vars));
+        if(timedItems.contains(path)){
+            vars=new HashMap<>(vars);
+            vars.put(PVP_COOLDOWN,cooldownText(menu.cooldownSeconds));
+        }
+        Component title=icon.title()==null?plugin.texts().format(config.getString(path+".name"),vars):icon.title();
+        List<Component> lore=new ArrayList<>();
         if(disabled){
-            lore.add(plugin.texts().format(config.getString("disabled.lore"),vars));TextColor gray=TextColor.fromHexString(config.getString("disabled.color"));
-            title=Component.text(PLAIN.serialize(title)).color(gray);lore.replaceAll(line->Component.text(PLAIN.serialize(line)).color(gray));
+            title=Component.text(PLAIN.serialize(title)).color(disabledColor);
+            for(String line:disabledLore)lore.add(plugin.texts().format(line,vars).colorIfAbsent(disabledColor));
+        }else{
+            for(String line:config.getStringList(path+".lore"))lore.add(plugin.texts().format(line,vars));
+            if(menu.cooldownSeconds>0&&automaticCooldownLore.contains(path)){
+                String template=config.getString("pvp-cooldown-lore","&7Available in &e{pvp-cooldown}");
+                if(!template.isEmpty())lore.add(plugin.texts().format(template,vars));
+            }
         }
         ItemStack item=head(menu,icon,type(icon));
         ItemMeta meta=item.getItemMeta();meta.displayName(menuText(title));meta.lore(lore.stream().map(ClanMenus::menuText).toList());
+        String model=customModels.get(disabled?"disabled":path);
+        if(!disabled&&icon.override()!=null)model=customModels.getOrDefault(icon.override(),model);
+        if(model!=null){
+            var data=meta.getCustomModelDataComponent();
+            data.setStrings(List.of(model));
+            meta.setCustomModelDataComponent(data);
+        }
+        ItemFlag[] flags=itemFlags.get(path);
+        if(flags!=null)meta.addItemFlags(flags);
         meta.setHideTooltip(config.getBoolean(path+".hide_tooltip",false));item.setItemMeta(meta);return item;
     }
     private ItemStack head(Menu menu,Icon icon,MenuMaterial.Spec spec){
@@ -469,23 +631,48 @@ public final class ClanMenus implements Listener, AutoCloseable {
     private void openMenu(Menu menu){
         animatedMenus.remove(menu.owner);
         menu.viewer.openInventory(menu.inventory);
+        trackAnimation(menu);
+    }
+    private void trackAnimation(Menu menu){
         if(!menu.dynamic.isEmpty()&&menu.viewer.getOpenInventory().getTopInventory().getHolder()==menu)animatedMenus.put(menu.owner,menu);
+        else animatedMenus.remove(menu.owner,menu);
         if(animatedMenus.isEmpty())stopAnimation();
         else if(animationTask==null)animationTask=Bukkit.getScheduler().runTaskTimer(plugin,this::animate,20L,20L);
     }
     private void stopAnimation(){if(animationTask!=null){animationTask.cancel();animationTask=null;}if(animatedMenus.isEmpty()){animationClans.clear();missingClans.clear();clanRefreshes.clear();clanRefreshTimes.clear();}}
+    private boolean updateCooldown(Menu menu,Clan cached,long now){
+        if(menu.mainClanId==null)return false;
+        Clan displayed=menu.sources.get(menu.mainClanId);
+        if(cached!=null&&cached.id().equals(menu.mainClanId)&&cached.version()>displayed.version()
+                &&cached.status()==Clan.Status.ACTIVE&&cached.members().containsKey(menu.owner)
+                &&menu.viewer.hasPermission(CommandPermissions.PREFIX+"use")
+                &&(cached.friendlyFire()!=displayed.friendlyFire()||cached.friendlyFireCooldownUntil()!=displayed.friendlyFireCooldownUntil())){
+            renderMain(menu,cached);
+            trackAnimation(menu);
+            return false;
+        }
+        long seconds=displayed.friendlyFireCooldownSeconds(now);
+        boolean changed=seconds!=menu.cooldownSeconds;
+        menu.cooldownSeconds=seconds;
+        return changed;
+    }
     private void animate(){
         if(closed||plugin.menus()!=this){animatedMenus.clear();stopAnimation();return;}
         animatedMenus.values().removeIf(menu->!menu.viewer.isOnline()||menu.viewer.getOpenInventory().getTopInventory().getHolder()!=menu);
         if(animatedMenus.isEmpty()){stopAnimation();return;}
         if(!plugin.acceptingActions())return;
         Set<UUID> needed=new HashSet<>(),local=new HashSet<>();
+        long now=System.currentTimeMillis();
         for(Menu menu:List.copyOf(animatedMenus.values())){
-            plugin.cached(menu.owner).ifPresent(clan->{local.add(clan.id());animationClans.merge(clan.id(),clan,(a,b)->a.version()>b.version()?a:b);});
+            Clan cached=plugin.cached(menu.owner).orElse(null);
+            if(cached!=null){local.add(cached.id());animationClans.merge(cached.id(),cached,(a,b)->a.version()>b.version()?a:b);}
+            boolean cooldownChanged=updateCooldown(menu,cached,now);
             menu.frame=menu.frame==Long.MAX_VALUE?0:menu.frame+1;
             for(var cell:menu.dynamic.entrySet()){
                 Icon icon=cell.getValue();
-                if(type(icon).kind()==MenuMaterial.Kind.CLAN_MEMBERS){UUID id=clanId(menu,icon);if(id!=null)needed.add(id);}
+                MenuMaterial.Kind kind=type(icon).kind();
+                if(kind==MenuMaterial.Kind.STATIC&&!cooldownChanged)continue;
+                if(kind==MenuMaterial.Kind.CLAN_MEMBERS){UUID id=clanId(menu,icon);if(id!=null)needed.add(id);}
                 ItemStack next=paint(menu,icon);if(!next.equals(menu.inventory.getItem(cell.getKey())))menu.inventory.setItem(cell.getKey(),next);
             }
         }
@@ -509,11 +696,34 @@ public final class ClanMenus implements Listener, AutoCloseable {
     private static Component menuText(Component text){
         return text.decoration(TextDecoration.ITALIC,false).children(text.children().stream().map(ClanMenus::menuText).toList());
     }
+    private static boolean friendlyFireCommand(String command){
+        String normalized=command.strip();
+        if(normalized.startsWith("/"))normalized=normalized.substring(1);
+        String[] words=normalized.split("\\s+");
+        return words.length==2&&words[1].equalsIgnoreCase("pvp")&&CLAN_COMMANDS.contains(words[0].toLowerCase(Locale.ROOT));
+    }
     private void activate(Player player,String action,Map<String,Component> vars){
         if(action.startsWith("view:")){open(player,action.substring(5),0);return;}
         if(action.startsWith("command:")){
-            String command=interpolate(action.substring(8),vars);if(command.startsWith("/"))command=command.substring(1);
+            String command=interpolate(action.substring(8),vars).stripLeading();
+            boolean stayOpen=friendlyFireCommand(command)&&openMainMenu(player)!=null;
+            if(command.startsWith("/"))command=command.substring(1);
+            if(stayOpen){
+                player.performCommand(command.stripTrailing().replaceAll("\\s+"," "));return;
+            }
             player.closeInventory();player.performCommand(command);return;
+        }
+        if(action.startsWith("suggest:")){
+            String expanded=interpolate(action,vars);
+            if(!actionAccess(player,expanded)){plugin.send(player.getUniqueId(),"no-permission");return;}
+            String command=suggestedCommand(expanded.substring("suggest:".length()));
+            player.closeInventory();
+            Texts texts=plugin.texts();
+            if(texts.enabled("menu-command-suggestion")){
+                Component hint=texts.message("menu-command-suggestion",Map.of("command",Component.text(command)));
+                player.sendMessage(hint.clickEvent(ClickEvent.suggestCommand(command)));
+            }
+            return;
         }
         if(action.startsWith("prompt:")){player.closeInventory();player.sendMessage(plugin.texts().notice(action.substring(7),vars));}
     }
@@ -534,8 +744,20 @@ public final class ClanMenus implements Listener, AutoCloseable {
         Clan.Member member=clan.members().get(player.getUniqueId());Clan.Role role=member==null?null:clan.roles().get(member.role());
         result.put("name",Component.text(clan.name()));result.put("clan-id",Component.text(clan.id().toString()));result.put("tag",Texts.tag(clan.tag()));
         result.put("xp",Component.text(clan.xp().toBigInteger().toString()));
-        result.put("members",Component.text(clan.members().size()));result.put("role",Component.text(role==null?config.getString("labels.unknown-role"):role.name()));
-        result.put("area",Component.text(clan.areaLimit()));result.put("area-used",Component.text(clan.usedArea()));result.put("area-free",Component.text(clan.freeArea()));result.put("pvp",Component.text(config.getString(clan.friendlyFire()?"labels.enabled":"labels.disabled")));return result;
+        result.put("members",Component.text(clan.members().size()));
+        result.put("role",role==null?menuLabel("labels.unknown-role","?"):Component.text(role.name()));
+        result.put("area",Component.text(clan.areaLimit()));result.put("area-used",Component.text(clan.usedArea()));result.put("area-free",Component.text(clan.freeArea()));
+        result.put("pvp",stateLabel(clan.friendlyFire()));
+        result.put(PVP_COOLDOWN,cooldownText(clan.friendlyFireCooldownSeconds(System.currentTimeMillis())));return result;
+    }
+    private Component menuLabel(String path,String fallback){
+        return plugin.texts().format(config.getString(path,fallback),Map.of());
+    }
+    private Component stateLabel(boolean enabled){
+        return enabled?menuLabel("labels.enabled","Enabled"):menuLabel("labels.disabled","Disabled");
+    }
+    private Component cooldownText(long seconds){
+        return seconds==0?menuLabel("labels.pvp-ready","Ready"):Component.text(Clan.formatCooldown(seconds));
     }
     private boolean access(Player player,String screen){
         if(player.hasPermission(CommandPermissions.PREFIX+"use")&&player.hasPermission(screenPermission(screen)))return true;
@@ -553,10 +775,10 @@ public final class ClanMenus implements Listener, AutoCloseable {
     private static boolean actionAccess(Player player,String action){
         if(!player.hasPermission(CommandPermissions.PREFIX+"use"))return false;
         if(action.startsWith("view:"))return player.hasPermission(screenPermission(action.substring(5)));
-        if(action.startsWith("command:")){
-            String command=action.substring(8).trim();if(command.startsWith("/"))command=command.substring(1);
+        if(action.startsWith("command:")||action.startsWith("suggest:")){
+            String command=action.substring(action.indexOf(':')+1).trim();if(command.startsWith("/"))command=command.substring(1);
             String[] arguments=command.split("\\s+");
-            if(arguments.length>0&&Set.of("clan","clans","tclans","twilightclans:clan","twilightclans:clans","twilightclans:tclans").contains(arguments[0].toLowerCase(Locale.ROOT)))
+            if(arguments.length>0&&CLAN_COMMANDS.contains(arguments[0].toLowerCase(Locale.ROOT)))
                 return player.hasPermission(CommandPermissions.required(Arrays.copyOfRange(arguments,1,arguments.length)));
         }
         return true;
@@ -606,6 +828,8 @@ public final class ClanMenus implements Listener, AutoCloseable {
                 YamlConfiguration actual=parse(Files.readAllBytes(target));
                 // Defaults never overwrite an administrator's existing item list.
                 YamlConfiguration fallback=parse(bundled);
+                // Podium overrides come from the installed file. Missing fields inherit its styles.top.
+                if(name.equals("top"))for(String place:PODIUM_STYLES)fallback.set("styles."+place,null);
                 // A fixed menu's explicit item list is complete. New bundled buttons must not
                 // collide with an administrator's existing slots or a smaller inventory.
                 ConfigurationSection items=actual.getConfigurationSection("items");
@@ -662,7 +886,11 @@ public final class ClanMenus implements Listener, AutoCloseable {
         }
         private static void copy(ConfigurationSection from,YamlConfiguration to,String prefix){
             if(from==null)return;
-            for(String key:from.getKeys(true))if(!from.isConfigurationSection(key))to.set(prefix+key,from.get(key));
+            for(String key:from.getKeys(true)){
+                String path=prefix+key;
+                if(!from.isConfigurationSection(key))to.set(path,from.get(key));
+                else if(!to.isConfigurationSection(path))to.createSection(path);
+            }
         }
     }
 }

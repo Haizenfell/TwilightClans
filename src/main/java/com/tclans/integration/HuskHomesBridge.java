@@ -40,7 +40,7 @@ public final class HuskHomesBridge implements AutoCloseable, Listener {
                 throw new IllegalArgumentException("Invalid clan home position");
         }
     }
-    public enum Status { STARTED, REJECTED, UNAVAILABLE }
+    public enum Status { STARTED, REJECTED, UNAVAILABLE, REPORTED_BY_PROVIDER }
     public record TeleportRequest(Status status, String detail) {}
     /** Called only by the synchronous source teleport event; implementations must not perform I/O. */
     @FunctionalInterface public interface TeleportAccess {
@@ -116,7 +116,7 @@ public final class HuskHomesBridge implements AutoCloseable, Listener {
             } catch (TeleportationException error) {
                 guard.remove(teleport);
                 error.displayMessage(user);
-                return new TeleportRequest(Status.REJECTED, error.getType().name());
+                return new TeleportRequest(Status.REPORTED_BY_PROVIDER, error.getType().name());
             } catch(RuntimeException error){
                 // An unexpected failure does not prove HH never scheduled its warmup/event.
                 guard.revokeExact(teleport);throw error;
@@ -144,8 +144,9 @@ public final class HuskHomesBridge implements AutoCloseable, Listener {
         if(event.isCancelled()){guard.remove(event.getTeleport());return;}
         if(guard.check(event.getTeleport(),System.nanoTime(),access)==SourceGuard.Decision.DENIED){
             event.setCancelled(true);
-            event.getTeleport().getExecutor().sendMessage(LEGACY.deserialize(owner.getConfig().getString(
-                    "messages.home-access-revoked","&7[&c⛨&7] &7Clan teleport cancelled: access changed or verification expired.")));
+            String message = owner.getConfig().getString("messages.home-access-revoked",
+                    "&7[&#f06341⛨&7] &7Clan teleport cancelled: access changed or verification expired.");
+            if (!message.isBlank()) event.getTeleport().getExecutor().sendMessage(LEGACY.deserialize(message));
         }
     }
     @EventHandler public void warmupCancelled(TeleportWarmupCancelledEvent event){guard.remove(event.getTimedTeleport());}

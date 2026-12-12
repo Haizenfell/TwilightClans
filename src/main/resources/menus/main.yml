@@ -38,7 +38,7 @@ items:
     lore:
     - '&7/clan rename <name>'
     permission: RENAME
-    action: prompt:/clan rename <name>
+    action: 'suggest:/clan rename '
   home:
     slot: 29
     material: ENDER_PEARL
@@ -75,6 +75,8 @@ items:
   pvp:
     slot: 32
     material: IRON_SWORD
+    item_flags:
+    - HIDE_ATTRIBUTES
     name: '&eFriendly fire: {pvp}'
     permission: TOGGLE_PVP
     action: command:clan pvp
@@ -98,4 +100,4 @@ items:
     - '&7Only the clan owner can change the tag'
     - '&7/clan tag <tag>'
     owner-only: true
-    action: prompt:/clan tag <tag>
+    action: 'suggest:/clan tag '

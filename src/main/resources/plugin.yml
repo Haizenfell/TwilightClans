@@ -5,7 +5,7 @@ main: com.tclans.TwilightClans
 api-version: '26.3'
 description: Network-wide clans and native TwilightClaims integration for Twilight Time.
 authors:
-- TwilightTime
+- Haizenfell
 depend:
 - TwilightClaims
 - PlayerPoints

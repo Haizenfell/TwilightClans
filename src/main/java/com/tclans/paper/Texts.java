@@ -10,6 +10,10 @@ import java.util.regex.Pattern;
 
 /** Only administrator-owned templates are formatted. Substituted values remain literal components. */
 public final class Texts {
+    private static final String NORMAL_SHIELD = "&7[&#34acc9⛨&7]";
+    private static final String ERROR_SHIELD = "&7[&#f06341⛨&7]";
+    private static final String OLD_NORMAL_SHIELD = "&7[&a⛨&7]";
+    private static final String OLD_ERROR_SHIELD = "&7[&c⛨&7]";
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.builder().character('&').hexColors().build();
     private static final Pattern TOKEN = Pattern.compile("\\{([a-zA-Z0-9_-]+)}");
     private final FileConfiguration config;
@@ -22,6 +26,11 @@ public final class Texts {
     public void send(Audience recipient,String key,Map<String,Component> replacements) {
         if(enabled(key))recipient.sendMessage(message(key,replacements));
     }
+    public void sendError(Audience recipient, String template, String code) {
+        String reason = config.getString("messages.errors." + code);
+        if (reason == null) reason = config.getString("messages.errors.OPERATION_FAILED", "The clan operation failed.");
+        if (!reason.isBlank()) send(recipient, template, Map.of("reason", Component.text(reason)));
+    }
     public Component message(String key) { return message(key, Map.of()); }
     public Component message(String key, Map<String, Component> replacements) {
         return enabled(key)?format(config.getString("messages."+key),replacements):Component.empty();
@@ -29,10 +38,25 @@ public final class Texts {
     public Component notice(String template) { return notice(template,Map.of()); }
     /** Chat-only formatting. Inventory titles and lore continue to use the unprefixed formatter. */
     public Component notice(String template,Map<String,Component> replacements) {
-        String prefix=config==null?"&7[&a⛨&7] &7":config.getString("messages.prefix","&7[&a⛨&7] &7");
-        String errorPrefix=config==null?"&7[&c⛨&7] &7":config.getString("messages.error-prefix","&7[&c⛨&7] &7");
-        boolean prefixed=!prefix.isEmpty()&&template.startsWith(prefix)||!errorPrefix.isEmpty()&&template.startsWith(errorPrefix);
+        String prefix = config == null ? NORMAL_SHIELD + " &7" : config.getString("messages.prefix", NORMAL_SHIELD + " &7");
+        String errorPrefix = config == null ? ERROR_SHIELD + " &7" : config.getString("messages.error-prefix", ERROR_SHIELD + " &7");
+        template = updateLegacyShield(template, null);
+        boolean prefixed = template.startsWith(NORMAL_SHIELD) || template.startsWith(ERROR_SHIELD)
+                || !prefix.isEmpty() && template.startsWith(prefix) || !errorPrefix.isEmpty() && template.startsWith(errorPrefix);
         return format(prefixed?template:prefix+template,replacements);
+    }
+
+    /** Keep customized wording when upgrading the two original stock shields. */
+    static String updateLegacyShield(String template, String bundled) {
+        String previous;
+        if (template.startsWith(OLD_NORMAL_SHIELD)) previous = OLD_NORMAL_SHIELD;
+        else if (template.startsWith(OLD_ERROR_SHIELD)) previous = OLD_ERROR_SHIELD;
+        else return template;
+
+        boolean negative = previous.equals(OLD_ERROR_SHIELD);
+        if (bundled != null && bundled.startsWith(NORMAL_SHIELD)) negative = false;
+        if (bundled != null && bundled.startsWith(ERROR_SHIELD)) negative = true;
+        return (negative ? ERROR_SHIELD : NORMAL_SHIELD) + template.substring(previous.length());
     }
     public Component format(String template, Map<String, Component> replacements) {
         Component result=Component.empty();StringBuilder literal=new StringBuilder();String active="";

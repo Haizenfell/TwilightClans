@@ -67,8 +67,18 @@ navigation:
     lore:
     - '&7Page &e{page}&7 of &e{pages}'
 styles:
-  top:
+  # Each place inherits omitted fields from top. Places are counted across all pages.
+  first:
     material: GOLD_INGOT
+    name: '&6{rank}. {name}'
+  second:
+    material: IRON_INGOT
+    name: '&f{rank}. {name}'
+  third:
+    material: COPPER_INGOT
+    name: '&#cd7f32{rank}. {name}'
+  top:
+    material: PAPER
     name: '&e{rank}. {name}'
     lore:
     - '{tag}'

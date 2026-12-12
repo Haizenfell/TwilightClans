@@ -10,12 +10,23 @@ import org.bukkit.entity.Player;
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 public final class ClanCommands implements CommandExecutor,TabCompleter {
     private final TwilightClans plugin;
     private record Confirmation(String token,long expires,String permission,Runnable action) {}
     private record HomeTarget(UUID clanId,HuskHomesBridge.HomePosition position) {}
-    private record PaidMutation(ClanService.Command command,boolean changed) {}
+    // Keep the resolved target and the pre-mutation roster for messages about players who just left it.
+    private record Mutation(Clan before, ClanService.Command command, ClanService.Result result) {
+        String playerName(String fallback) {
+            boolean invitation = command.action() == ClanService.Action.INVITE || command.action() == ClanService.Action.REVOKE;
+            if (invitation && result.detail() != null && !result.detail().isBlank()) return result.detail();
+            Clan.Member member = before.members().get(command.target());
+            return member == null ? fallback : member.name();
+        }
+    }
+    private record PaidMutation(Clan before, ClanService.Command command) {}
     private final Map<UUID,Confirmation> confirmations=new ConcurrentHashMap<>();
     private final CommandSuggestions suggestions;
     public ClanCommands(TwilightClans plugin){
@@ -62,29 +73,66 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
                     plugin.paidAction(actor,cost,()->plugin.service().createClan(operation,actor,actorName,name,tag),
                             result->{plugin.changed(result.clan());plugin.send(actor,"created",Map.of("clan",Component.text(result.clan().name()),"cost",Component.text(cost)));});
                 }
-                case "invite","kick","revoke" -> {require(args,2);String target=args[1];ClanService.Action action=ClanService.Action.valueOf(sub.toUpperCase(Locale.ROOT));
-                    mutate(actor,c->new ClanService.Command(UUID.randomUUID(),actor,c.id(),action,player(c,target),null,null,false));}
-                case "accept","decline" -> {
-                    String target=args.length>1?args[1]:null;
-                    plugin.action(actor,()->{
+                case "invite", "kick", "revoke" -> {
+                    require(args,2);
+                    String target = args[1];
+                    ClanService.Action action = ClanService.Action.valueOf(sub.toUpperCase(Locale.ROOT));
+                    String message = switch (action) {
+                        case INVITE -> "invite-sent";
+                        case REVOKE -> "invite-revoked";
+                        default -> "member-kicked";
+                    };
+                    mutate(actor, c -> command(actor,c,action,player(c,target),null,null),
+                            change -> report(actor,change.result(),message,Map.of("player",Component.text(change.playerName(target)))));
+                }
+                case "accept", "decline" -> {
+                    String target = args.length > 1 ? args[1] : null;
+                    boolean accepting = sub.equals("accept");
+                    plugin.action(actor, () -> {
                         UUID clanId;
-                        if(target==null){List<UUID> invitations=plugin.service().invitations(actor);if(invitations.size()!=1)throw new ClanException("SPECIFY_INVITATION");clanId=invitations.getFirst();}
-                        else clanId=clan(target).id();
+                        if (target == null) {
+                            List<UUID> invitations = plugin.service().invitations(actor);
+                            if (invitations.isEmpty()) throw new ClanException("NO_INVITATIONS");
+                            if (invitations.size() > 1) throw new ClanException("SPECIFY_INVITATION");
+                            clanId = invitations.getFirst();
+                        } else clanId = clan(target).id();
                         return plugin.service().mutate(new ClanService.Command(UUID.randomUUID(),actor,clanId,
-                                sub.equals("accept")?ClanService.Action.ACCEPT:ClanService.Action.DECLINE,null,null,null,false));
-                    },r->{plugin.changed(r.clan());plugin.send(actor,"success");});
+                                accepting ? ClanService.Action.ACCEPT : ClanService.Action.DECLINE,null,null,null,false));
+                    }, result -> report(actor,result,accepting ? "invite-accepted" : "invite-declined",Map.of()));
                 }
                 case "members","permissions","roles","top" -> plugin.menus().open(p,sub,page(args,1));
-                case "leave" -> mutate(actor,c->command(actor,c,ClanService.Action.LEAVE,null,null,null));
+                case "leave" -> mutate(actor,c->command(actor,c,ClanService.Action.LEAVE,null,null,null),
+                        change -> report(actor,change.result(),"clan-left",Map.of()));
                 case "disband" -> plugin.action(actor,()->{
                     Clan clan=own(actor);if(!clan.owner().equals(actor))throw new ClanException("NO_PERMISSION");return clan;
                 },clan->confirmDisband(p,clan));
-                case "transferowner" -> {require(args,2);String who=args[1];mutate(actor,c->command(actor,c,ClanService.Action.TRANSFER_OWNER,player(c,who),null,null));}
+                case "transferowner" -> {require(args,2);String who=args[1];mutate(actor,c->command(actor,c,ClanService.Action.TRANSFER_OWNER,player(c,who),null,null),
+                            change -> report(actor,change.result(),"ownership-transferred",Map.of("player",Component.text(change.playerName(who)))));}
                 case "rename" -> {require(args,2);String value=rest(args,1);TextRules.name(value,plugin.service().settings().nameLength());
-                    mutate(actor,c->command(actor,c,ClanService.Action.RENAME,null,value,null));}
+                    mutate(actor,c->command(actor,c,ClanService.Action.RENAME,null,value,null),
+                            change -> report(actor,change.result(),"clan-renamed",Map.of()));}
                 case "tag" -> {require(args,2);String value=rest(args,1);TextRules.tag(value,plugin.service().settings().tagLength());
                     paidMutate(actor,plugin.service().settings().tagCost(),c->{if(!c.owner().equals(actor))throw new ClanException("OWNER_ONLY");return command(actor,c,ClanService.Action.TAG,null,value,null);});}
-                case "pvp" -> mutate(actor,c->command(actor,c,ClanService.Action.TOGGLE_PVP,null,null,null));
+                case "pvp" -> {
+                    Consumer<Clan> refresh = plugin.menus().friendlyFireRefresh(p);
+                    mutate(actor,c->command(actor,c,ClanService.Action.TOGGLE_PVP,null,null,null), change -> {
+                        Clan clan = change.result().clan();
+                        if (change.result().code().equals("PVP_TOGGLE_COOLDOWN")) {
+                            long seconds = Long.parseLong(change.result().detail());
+                            plugin.send(actor,"pvp-cooldown",Map.of("clan",Component.text(clan.name()),
+                                    "seconds",Component.text(seconds),"time",Component.text(Clan.formatCooldown(seconds))));
+                            refresh.accept(clan);
+                            return;
+                        }
+                        plugin.changed(clan);
+                        String directNotice = change.result().detail();
+                        if (!directNotice.isEmpty()) {
+                            Component actorName = Component.text(clan.members().get(actor).name());
+                            plugin.send(actor,directNotice,Map.of("clan",Component.text(clan.name()),"actor",actorName,"player",actorName));
+                        }
+                        refresh.accept(clan);
+                    });
+                }
                 case "role" -> role(p,args);
                 case "home" -> home(p,args);
                 case "claim" -> claim(p,args);
@@ -95,13 +143,32 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
     }
     private void role(Player p,String[] args){
         if(args.length==1){plugin.menus().open(p,"roles",0);return;}UUID actor=p.getUniqueId();String sub=args[1].toLowerCase(Locale.ROOT);
-        if(sub.equals("set")){require(args,4);mutate(actor,c->command(actor,c,ClanService.Action.SET_ROLE,player(c,args[2]),args[3],null));return;}
-        if(sub.equals("delete")){require(args,3);mutate(actor,c->command(actor,c,ClanService.Action.DELETE_ROLE,null,args[2],null));return;}
-        if(sub.equals("create")){require(args,5);int priority=Integer.parseInt(args[3]);String name=rest(args,4);
-            mutate(actor,c->command(actor,c,ClanService.Action.PUT_ROLE,null,plugin.json.toJson(new Clan.Role(args[2],name,priority,Set.of(),false)),null));return;}
+        if (sub.equals("set")) {
+            require(args,4);
+            mutate(actor,c->command(actor,c,ClanService.Action.SET_ROLE,player(c,args[2]),args[3],null), change ->
+                    report(actor,change.result(),"role-assigned",Map.of("player",Component.text(change.playerName(args[2])),
+                            "role",Component.text(args[3]))));
+            return;
+        }
+        if (sub.equals("delete")) {
+            require(args,3);
+            mutate(actor,c->command(actor,c,ClanService.Action.DELETE_ROLE,null,args[2],null),
+                    change -> report(actor,change.result(),"role-deleted",Map.of("role",Component.text(args[2]))));
+            return;
+        }
+        if (sub.equals("create")) {
+            require(args,5);
+            Clan.Role proposed = new Clan.Role(args[2],rest(args,4),Integer.parseInt(args[3]),Set.of(),false);
+            mutate(actor,c->command(actor,c,ClanService.Action.PUT_ROLE,null,plugin.json.toJson(proposed),null), change -> {
+                Clan.Role saved = change.result().clan().roles().get(proposed.id());
+                report(actor,change.result(),"role-saved",roleVars(saved));
+            });
+            return;
+        }
         require(args,4);String roleId=args[2];
         mutate(actor,c->{
             Clan.Role old=Optional.ofNullable(c.roles().get(roleId)).orElseThrow(()->new ClanException("ROLE_NOT_FOUND"));
+            if (old.owner() && Set.of("grant","revoke","priority").contains(sub)) throw new ClanException("OWNER_PROTECTED");
             Set<ClanPermission> perms=old.permissions().isEmpty()?EnumSet.noneOf(ClanPermission.class):EnumSet.copyOf(old.permissions());
             String name=old.name();int priority=old.priority();
             switch(sub){
@@ -112,7 +179,24 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
                 default -> throw new ClanException("USAGE");
             }
             return command(actor,c,ClanService.Action.PUT_ROLE,null,plugin.json.toJson(new Clan.Role(roleId,name,priority,perms,old.owner())),null);
+        },change -> {
+            Clan.Role saved = change.result().clan().roles().get(roleId);
+            Map<String,Component> vars = roleVars(saved);
+            String message = switch (sub) {
+                case "grant", "revoke" -> {
+                    vars.put("permission",Component.text(args[3].toUpperCase(Locale.ROOT)));
+                    yield sub.equals("grant") ? "role-permission-granted" : "role-permission-revoked";
+                }
+                case "rename" -> "role-renamed";
+                case "priority" -> "role-priority-set";
+                default -> throw new IllegalStateException("Unknown role action " + sub);
+            };
+            report(actor,change.result(),message,vars);
         });
+    }
+    private static Map<String,Component> roleVars(Clan.Role role) {
+        return new HashMap<>(Map.of("role",Component.text(role.id()), "name",Component.text(role.name()),
+                "priority",Component.text(role.priority())));
     }
     private void home(Player p,String[] args){
         UUID actor=p.getUniqueId();String sub=args.length>1?args[1].toLowerCase(Locale.ROOT):"go";
@@ -121,7 +205,16 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
                     set->plugin.send(actor,set?"home-status-set":"home-status-unset"));return;
         }
         if(sub.equals("delete")){
-            plugin.action(actor,()->{Clan c=own(actor);Map<String,String> changes=new HashMap<>();changes.put("home.position",null);changes.put("home.node",null);return plugin.service().putIntegrations(UUID.randomUUID(),actor,c.id(),c.version(),changes);},r->{plugin.changed(r.clan());plugin.send(actor,"success");});return;
+            plugin.action(actor, () -> {
+                Clan clan = own(actor);
+                if (!clan.permits(actor,ClanPermission.SET_HOME)) throw new ClanException("NO_PERMISSION");
+                if (!clan.integrations().containsKey("home.position")) throw new ClanException("HOME_NOT_SET");
+                Map<String,String> changes = new HashMap<>();
+                changes.put("home.position",null);
+                changes.put("home.node",null);
+                return plugin.service().putIntegrations(UUID.randomUUID(),actor,clan.id(),clan.version(),changes);
+            }, result -> report(actor,result,"home-deleted",Map.of()));
+            return;
         }
         if(plugin.homes()==null)throw new ClanException("INTEGRATION_UNAVAILABLE");
         if(sub.equals("set")){
@@ -131,7 +224,7 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
                     if(plugin.regions()==null)throw new ClanException("INTEGRATION_UNAVAILABLE");
                     plugin.regions().validateHomePlacement(actor,pos);
                 }catch(RuntimeException denied){plugin.failure(actor,denied);return;}
-                plugin.action(actor,()->{Clan c=own(actor);return plugin.service().putIntegrations(UUID.randomUUID(),actor,c.id(),c.version(),Map.of("home.position",plugin.json.toJson(pos),"home.node",plugin.nodeId()));},r->{plugin.changed(r.clan());plugin.send(actor,"success");});
+                plugin.action(actor,()->{Clan c=own(actor);return plugin.service().putIntegrations(UUID.randomUUID(),actor,c.id(),c.version(),Map.of("home.position",plugin.json.toJson(pos),"home.node",plugin.nodeId()));},result -> report(actor,result,"home-set",Map.of()));
             });return;
         }
         if(!sub.equals("go"))throw new ClanException("USAGE");
@@ -139,7 +232,12 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
         plugin.action(actor,()->{Clan c=own(actor);String value=c.integrations().get("home.position");if(value==null)throw new ClanException("HOME_NOT_SET");return new HomeTarget(c.id(),plugin.json.fromJson(value,HuskHomesBridge.HomePosition.class));},
                 target->plugin.homes().requestTeleport(actor,target.clanId(),target.position()).whenComplete((result,error)->{
                     if(error!=null)plugin.failure(actor,error);
-                    else plugin.send(actor,result.status()==HuskHomesBridge.Status.STARTED?"teleport-started":"integration-unavailable");
+                    else switch (result.status()) {
+                        case STARTED -> plugin.send(actor,"teleport-started");
+                        case REJECTED -> plugin.send(actor,"teleport-rejected");
+                        case UNAVAILABLE -> plugin.send(actor,"integration-unavailable");
+                        case REPORTED_BY_PROVIDER -> { /* HuskHomes has already sent its specific reason. */ }
+                    }
                 }));
     }
     private void claim(Player p,String[] args){
@@ -173,11 +271,21 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
             if(action==ClanService.Action.ADMIN_DELETE&&(args.length<4||!args[3].equals("CONFIRM"))){
                 plugin.texts().send(sender,"admin-delete-confirmation",Map.of("command",Component.text("/clan admin delete "+args[2]+" CONFIRM")));return;
             }
-            plugin.work().submit(()->{
-                ClanService.Result result=plugin.service().mutate(new ClanService.Command(UUID.randomUUID(),actor,clan(args[2]).id(),action,null,value,null,true));plugin.changed(result.clan());return result.code();
-            }).whenComplete((result,error)->plugin.main(()->{
-                if(error!=null){plugin.texts().send(sender,"admin-error",Map.of("reason",Component.text(String.valueOf(TwilightClans.rootCause(error).getMessage()))));return;}
-                plugin.texts().send(sender,"admin-result",Map.of("result",Component.text(result)));
+            plugin.work().submit(() -> plugin.service().mutate(new ClanService.Command(
+                    UUID.randomUUID(),actor,clan(args[2]).id(),action,null,value,null,true))
+            ).whenComplete((result,error)->plugin.main(()->{
+                if (error != null) {
+                    plugin.texts().sendError(sender,"admin-error",TwilightClans.failureCode(error));
+                    return;
+                }
+                Clan clan = result.clan();
+                plugin.changed(clan);
+                switch (action) {
+                    case ADMIN_RENAME -> plugin.texts().send(sender,"admin-clan-renamed",Map.of("clan",Component.text(clan.name())));
+                    case ADMIN_TAG -> plugin.texts().send(sender,"admin-tag-changed",Map.of("clan",Component.text(clan.name()),"tag",Texts.tag(clan.tag())));
+                    case ADMIN_DELETE -> plugin.texts().send(sender,"admin-clan-disbanded",Map.of("clan",Component.text(clan.name())));
+                    default -> throw new IllegalStateException("Unknown admin action " + action);
+                }
             }));
         }catch(RuntimeException error){plugin.texts().send(sender,"admin-help");}
     }
@@ -193,28 +301,45 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
                 ()->canAdmin(sender)&&(!(sender instanceof Player admin)||admin.isOnline()&&Bukkit.getPlayer(admin.getUniqueId())==admin)
                         &&target.isOnline()&&Bukkit.getPlayer(target.getUniqueId())==target,
                 clan->plugin.texts().send(sender,"admin-open-success",Map.of("player",Component.text(target.getName()),"clan",Component.text(clan.name()))),
-                failure->{
-                    Throwable reason=TwilightClans.rootCause(failure);
-                    String code=reason instanceof ClanException error?error.code():reason instanceof java.util.concurrent.RejectedExecutionException?"OPERATION_PENDING":"OPERATION_FAILED";
-                    String message=plugin.getConfig().getString("messages.errors."+code,plugin.getConfig().getString("messages.errors.OPERATION_FAILED","Could not open the clan roster."));
-                    if(message.isBlank())return;
-                    plugin.texts().send(sender,"admin-error",Map.of("reason",Component.text(message)));
-                });
+                failure->plugin.texts().sendError(sender,"admin-error",TwilightClans.failureCode(failure)));
     }
     static boolean canAdmin(CommandSender sender){
         return sender instanceof ConsoleCommandSender||sender.hasPermission("twilight.clans.admin");
     }
     public void clearConfirmations(){confirmations.clear();}
-    private void mutate(UUID actor,java.util.function.Function<Clan,ClanService.Command> build){
-        plugin.action(actor,()->plugin.service().mutate(build.apply(own(actor))),r->{plugin.changed(r.clan());plugin.send(actor,"success");});
+    private void mutate(UUID actor, Function<Clan,ClanService.Command> build, Consumer<Mutation> success) {
+        plugin.action(actor, () -> {
+            Clan before = own(actor);
+            ClanService.Command command = build.apply(before);
+            return new Mutation(before,command,plugin.service().mutate(command));
+        }, success);
     }
-    private void paidMutate(UUID actor,int cost,java.util.function.Function<Clan,ClanService.Command> build){
-        plugin.action(actor,()->{
-            Clan clan=own(actor);ClanService.Command command=build.apply(clan);
-            return new PaidMutation(command,command.action()!=ClanService.Action.TAG||!Objects.equals(command.value(),clan.tag()));
-        },prepared->{
-            if(!prepared.changed()){plugin.send(actor,"success");return;}
-            plugin.paidAction(actor,cost,()->plugin.service().mutate(prepared.command()),r->{plugin.changed(r.clan());plugin.send(actor,"success");});
+    private void report(UUID actor, ClanService.Result result, String message, Map<String,Component> fields) {
+        plugin.changed(result.clan());
+        Map<String,Component> vars = new HashMap<>(fields);
+        vars.put("clan",Component.text(result.clan().name()));
+        plugin.send(actor,message,vars);
+    }
+    private void paidMutate(UUID actor, int cost, Function<Clan,ClanService.Command> build) {
+        plugin.action(actor, () -> {
+            Clan before = own(actor);
+            return new PaidMutation(before,build.apply(before));
+        }, prepared -> {
+            ClanService.Command command = prepared.command();
+            Clan before = prepared.before();
+            if (command.action() == ClanService.Action.TAG && Objects.equals(command.value(),before.tag())) {
+                plugin.send(actor,"tag-unchanged",Map.of("clan",Component.text(before.name()),"tag",Texts.tag(before.tag())));
+                return;
+            }
+            plugin.paidAction(actor,cost,() -> plugin.service().mutate(command), result -> {
+                if (command.action() == ClanService.Action.TAG) {
+                    report(actor,result,"tag-changed",Map.of("tag",Texts.tag(result.clan().tag()),"cost",Component.text(cost)));
+                } else {
+                    long area = Math.multiplyExact(command.amount().longValueExact(),plugin.service().settings().areaIncrement());
+                    report(actor,result,"area-purchased",Map.of("count",Component.text(command.amount().toPlainString()),
+                            "area",Component.text(area),"limit",Component.text(result.clan().areaLimit()),"cost",Component.text(cost)));
+                }
+            });
         });
     }
     private ClanService.Command command(UUID actor,Clan c,ClanService.Action action,UUID target,String value,BigDecimal amount){return new ClanService.Command(UUID.randomUUID(),actor,c.id(),action,target,value,amount,false);}
@@ -227,8 +352,8 @@ public final class ClanCommands implements CommandExecutor,TabCompleter {
         Runnable action=()->mutate(actor,current->{
             if(!current.id().equals(clan.id()))throw new ClanException("CONFIRMATION_EXPIRED");
             return command(actor,current,ClanService.Action.DISBAND,null,null,null);
-        });
-        Component description=plugin.texts().message("confirmation-description",Map.of("description",Component.text("Permanently disband clan "+clan.name()+" and delete its claim.")));
+        }, change -> report(actor,change.result(),"clan-disbanded",Map.of()));
+        Component description=plugin.texts().message("confirmation-description",Map.of("clan",Component.text(clan.name()),"description",Component.text("Permanently disband clan "+clan.name()+" and delete its claim.")));
         long seconds=plugin.getConfig().getLong("messages.confirmation-seconds",30);if(seconds<1||seconds>300)throw new IllegalArgumentException("confirmation-seconds must be1..300");
         String token=UUID.randomUUID().toString().substring(0,8);confirmations.put(p.getUniqueId(),new Confirmation(token,System.nanoTime()+seconds*1_000_000_000L,CommandPermissions.PREFIX+"disband",action));
         Component confirm=confirmationButton(plugin.texts().message("confirmation-confirm"),token,true,description);

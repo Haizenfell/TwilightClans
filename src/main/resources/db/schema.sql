@@ -5,6 +5,21 @@ CREATE TABLE IF NOT EXISTS tc_members (player_uuid CHAR(36) PRIMARY KEY, clan_uu
 CREATE TABLE IF NOT EXISTS tc_player_guards (player_uuid CHAR(36) PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS tc_operations (operation_uuid CHAR(36) PRIMARY KEY, fingerprint CHAR(64) NOT NULL, result LONGTEXT NULL, created_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS tc_invitations (clan_uuid CHAR(36) NOT NULL, player_uuid CHAR(36) NOT NULL, sender_uuid CHAR(36) NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(clan_uuid,player_uuid), INDEX tc_invitation_player(player_uuid)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+CREATE TABLE IF NOT EXISTS tc_player_notices (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    server_id VARCHAR(128) NOT NULL,
+    player_uuid CHAR(36) NOT NULL,
+    session_uuid CHAR(36) NOT NULL,
+    message_key VARCHAR(40) NOT NULL,
+    clan_uuid CHAR(36) NOT NULL,
+    clan_name VARCHAR(64) NOT NULL,
+    actor_name VARCHAR(36) NOT NULL,
+    invitation_created_at BIGINT NULL,
+    expires_at BIGINT NOT NULL,
+    INDEX tc_notice_delivery(server_id,id),
+    INDEX tc_notice_invitation(clan_uuid,player_uuid,message_key),
+    INDEX tc_notice_expiry(expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS tc_presence (player_uuid CHAR(36) PRIMARY KEY, server_id VARCHAR(128) NOT NULL, session_uuid CHAR(36) NOT NULL, player_name VARCHAR(16) NOT NULL, last_join_at BIGINT NOT NULL, expires_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS tc_outbox (id BIGINT AUTO_INCREMENT PRIMARY KEY, event_id CHAR(36) NOT NULL UNIQUE, event_type VARCHAR(32) NOT NULL, clan_uuid CHAR(36) NULL, clan_version BIGINT NOT NULL, created_at BIGINT NOT NULL, published_at BIGINT NULL, INDEX tc_outbox_pending(published_at,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 CREATE TABLE IF NOT EXISTS tc_sync_lease (lease_key VARCHAR(64) PRIMARY KEY, owner VARCHAR(128) NOT NULL, expires_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

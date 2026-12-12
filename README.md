@@ -141,7 +141,7 @@ The tables show the suffix of each Bukkit permission. For example, `create` stan
 | `/clan transferowner <player>` | `transferowner` | Transfers ownership to another member. Only the current owner can do this |
 | `/clan rename <name>` | `rename` | Renames the clan for free. Requires `RENAME` |
 | `/clan tag <tag>` | `tag` | Changes the tag for a fee. Only the owner can do this. Reusing the current tag incurs no charge |
-| `/clan pvp` | `pvp` | Toggles friendly fire. Requires `TOGGLE_PVP` |
+| `/clan pvp` | `pvp` | Toggles friendly fire and notifies online clan members across servers. Requires `TOGGLE_PVP`. The clan can toggle once every five minutes |
 | `/clan top [page]` | `top` | Shows the clan XP leaderboard |
 | `/clan disband` | `disband` | Disbands the clan after confirmation. Only the owner can do this |
 | `/clan confirm <token>` | `use` | Confirms disbanding. Checks the `disband` permission again |
@@ -159,6 +159,10 @@ The tables show the suffix of each Bukkit permission. For example, `create` stan
 Player arguments accept UUIDs or names. Names are looked up in the roster and the network presence records. A clan argument accepts the clan name or UUID. Clan names are unique regardless of case. Tags may contain spaces. Everything after the name in `create`, or after the `tag` subcommand, forms the tag.
 
 When a player joins, the plugin rechecks the invitation, the available space and the sender's `INVITE` permission. A successful join removes the player's other invitations.
+
+An invite confirms the target's name to the sender. The invited player sees the inviter, clan name and the commands to accept or decline. Accepting or declining also notifies the original inviter if online. Withdrawing an invitation notifies its recipient. Install the updated JAR on each Paper node for cross-server delivery.
+
+The clan action and its chat notice are recorded in the same MariaDB transaction. Each node checks for notices addressed to its online sessions once per second. Chat notices expire after 60 seconds and are discarded when the intended session closes. The invitation itself remains usable for the configured `game.invite-seconds`, unless it is answered or invalidated earlier. A server stopping between collecting a notice and displaying it can lose that chat message.
 
 ### Managing roles
 
@@ -449,7 +453,9 @@ Clan messages are under `messages` in the main configuration. Configure the clai
 
 Templates support colors `&0`–`&f`, styles `&k`–`&o`, reset `&r` and hex colors `&#RRGGBB`. Use `&&` for a literal ampersand. MiniMessage markup and unknown `{variables}` appear literally. Each template supports the variables listed for its context.
 
-`messages.prefix` and `messages.error-prefix` default to `&7[&a⛨&7] &7` and `&7[&c⛨&7] &7`. Help and menu prompts receive the normal prefix automatically unless the text already starts with either configured prefix. Most other templates include their prefix in the text. To change those prefixes, edit the individual templates as well.
+`messages.prefix` defaults to `&7[&#34acc9⛨&7] &7` for normal messages and successful actions. Errors, declined or revoked invitations, cancellations, kicks, deletions and disband confirmations use the orange shield `&7[&#f06341⛨&7]`. Help and menu prompts receive the normal prefix automatically if they have none. Most other templates include their shield in the text. Edit those templates to customize individual prefixes.
+
+On startup and `/clan reload`, the plugin recognizes the old green and red stock shields. It applies the new color for each message in memory, preserving custom wording and the file on disk. Custom prefixes and disabled messages keep their configured values.
 
 ### Keys
 
@@ -465,22 +471,38 @@ Keys below are relative to `messages.`. See the bundled [config.yml](src/main/re
 | `busy` | Task queue is full |
 | `player-only` | Operation requires a player |
 | `no-permission` | Missing Bukkit permission |
-| `success` | General confirmation of a successful action |
+| `menu-command-suggestion` | Clickable chat message from a `suggest:` menu button. `{command}` displays the suggested command |
+| `invite-sent`, `invite-revoked` | Sent to the player who issued or withdrew the invitation. `{player}` is the invited player, `{clan}` the clan name |
+| `invite-received`, `invite-revoked-notice` | Sent to the invited player. `{actor}` (alias `{player}`) identifies who sent or withdrew the invitation |
+| `invite-accepted`, `invite-declined` | Sent to the player who answered the invitation to `{clan}` |
+| `invite-accepted-notice`, `invite-declined-notice` | Sent to the original inviter. `{actor}` (alias `{player}`) identifies the player who answered |
+| `clan-left`, `clan-disbanded`, `clan-renamed` | Confirms leaving, disbanding or renaming `{clan}`. A rename shows the new name |
+| `member-kicked`, `ownership-transferred`, `role-assigned` | Actor confirmation for the affected `{player}`. Assignment also supplies `{role}` |
+| `member-kicked-notice`, `ownership-transferred-notice`, `role-assigned-notice` | Sent to the affected online player with `{clan}` and `{actor}` |
+| `tag-changed`, `tag-unchanged` | The new or current `{tag}`. A successful change supplies `{cost}` |
+| `pvp-enabled`, `pvp-disabled` | Sent to each online member of `{clan}`, including the player who toggled friendly fire. `{actor}` (alias `{player}`) is that player's name |
+| `pvp-cooldown` | Sent to a player attempting to toggle friendly fire during their clan's cooldown. `{time}` shows the remaining minutes and seconds, `{seconds}` the remaining whole seconds rounded up, and `{clan}` the clan name |
+| `role-saved`, `role-deleted`, `role-renamed`, `role-priority-set` | `{role}` is the role ID. Saving supplies its display `{name}` and `{priority}`, renaming supplies `{name}`, and setting priority supplies `{priority}` |
+| `role-permission-granted`, `role-permission-revoked` | Change to `{permission}` on `{role}` |
+| `home-set`, `home-deleted` | Confirms the change to the home for `{clan}` |
+| `area-purchased` | Purchase of `{count}` packs for `{cost}` quanta, adding `{area}` blocks to the total budget of `{limit}` |
 | `error` | Error message containing `{reason}` |
 | `created` | Clan created. Supports `{clan}` and `{cost}` |
 | `help` | YAML list of lines for `/clan help` |
 | `confirmation` | Disband prompt with `{confirm}` and `{cancel}` buttons. Also supports `{seconds}` and `{command}`, an alias for the confirm component |
 | `confirmation-confirm`, `confirmation-cancel` | Clickable button labels |
-| `confirmation-description` | Disband description and hover text. Supports `{description}` |
+| `confirmation-description` | Disband description and hover text. Use `{clan}` for the clan name. Older templates can use `{description}` |
 | `confirmation-cancelled` | Confirmation cancelled |
 | `confirmation-seconds` | Time to confirm disbanding, default 30 seconds, range 1–300 |
 | `input-seconds` | Time to enter a role name or priority in chat, default 30 seconds, range 1–300 |
 | `input-too-long` | A reply to a GUI prompt exceeds 128 characters |
 | `integration-unavailable` | Could not start a teleport request |
 | `teleport-started` | Request passed to HuskHomes. Defaults to `''` for silent submission. Completion happens separately |
+| `teleport-rejected` | Access to the requested clan home could not be verified. HuskHomes reports its own native failures |
 | `home-access-revoked` | Access to the home changed or could not be verified after warmup |
 | `home-status-set`, `home-status-unset` | Whether the clan has a saved home |
-| `admin-result` | Administrative command result in `{result}` |
+| `admin-result` | Diagnostic output of `/clan admin status` in `{result}` |
+| `admin-clan-renamed`, `admin-tag-changed`, `admin-clan-disbanded` | Administrative changes to `{clan}`. The tag change also supplies `{tag}` |
 | `admin-error` | Administrative operation failed. Supports `{reason}` |
 | `admin-delete-confirmation` | Instructions for confirming an administrative disband with `{command}` |
 | `admin-help` | Administrative command help |
@@ -502,6 +524,8 @@ messages:
 ```
 
 Apply the change with `/clan reload`. In an existing configuration replace the previous `admin-open-success` text with `null`. New configurations already disable this message. Set a text value to enable the message again. Removing the key restores the bundled default. A quoted `'null'` is literal text.
+
+After a JAR upgrade, existing configs automatically inherit missing message templates. Add the specific key under `messages` to customize it. Each side of an invitation has an independent setting. For example, `invite-sent: null` silences the sender's confirmation while preserving the recipient's `invite-received` message. The previous `success` key is no longer used.
 
 This applies to `messages.*` text templates, including console replies. Disabling an individual `messages.errors.<CODE>` also suppresses the surrounding error message. Use `help: null` to disable help and `prefix: null` or `error-prefix: null` to remove the corresponding automatic prefix. Numeric `confirmation-seconds` and `input-seconds`, the entire `errors` section, GUI text and HuskHomes/TwilightClaims messages fall outside this rule.
 
@@ -545,13 +569,18 @@ The plugin creates missing files from the JAR. For existing files it fills in mi
 | `formats.date` | `yyyy-MM-dd HH:mm` | Java date pattern for a member's join date |
 | `formats.zone` | `UTC` | Java ZoneId, such as `Europe/Warsaw` |
 | `formats.locale` | `en-US` | Language tag for date formatting |
-| `labels.enabled` | `Enabled` | Enabled state label |
-| `labels.disabled` | `Disabled` | Disabled state label |
+| `labels.enabled` | `'&aEnabled'` | Enabled state label for `{pvp}` and `{state}` |
+| `labels.disabled` | `'&cDisabled'` | Disabled state label for `{pvp}` and `{state}` |
 | `labels.unknown-role` | `?` | Unknown role label |
+| `labels.pvp-ready` | `Ready` | Value of `{pvp-cooldown}` when the clan can change friendly fire |
+| `pvp-cooldown-lore` | `&7Available in &e{pvp-cooldown}` | Line added to the main menu's PvP button during cooldown. Set it to `''` to omit the automatic line |
 | `disabled.material` | `GRAY_DYE` | Material for an unavailable button |
-| `disabled.color` | `'#888888'` | Name and lore color for an unavailable button. Must use `#RRGGBB` |
-| `disabled.lore` | `&7You do not have permission` | Additional line on an unavailable button |
+| `disabled.custom_model_data` | Omitted | Optional resource-pack model string for the disabled material |
+| `disabled.color` | `'#888888'` | Name color and default lore color for an unavailable button. Must use `#RRGGBB` |
+| `disabled.lore` | One line, `&7You do not have permission` | Complete lore for an unavailable button. Accepts a list of lines or a single string. A quoted empty string in the list adds a blank line. Use `[]` for no lore |
 | `permission-labels.<PERMISSION>` | English names of the eight permissions | Labels in permission lists. Define one for every clan permission in the table above |
+
+Values in `labels` and `permission-labels` accept the same colors as menu names and lore, including `'&aEnabled'` and `'&#f06341Disabled'`. A label with its own color uses it inside the placeholder. The surrounding text keeps its configured color. Lines in `disabled.lore` support menu variables and explicit colors, which take precedence over `disabled.color`.
 
 ### Fixed layouts in main.yml and guest.yml
 
@@ -561,9 +590,11 @@ Both files use `title`, `size` and `items`. Each `items.<id>` entry defines a bu
 | --- | --- |
 | `slot` | Zero-based slot, range or list of slots and ranges. Examples include `35`, `'45-53'` and `[0, '9-17', 26]` |
 | `material` | An item Material, `basehead-<base64>`, a player head `head-...` or animated `head-clan_members`. Air and materials with no item form are invalid |
+| `custom_model_data` | Optional, case-sensitive string stored at index 0 of `minecraft:custom_model_data.strings`. Also supported on fillers, list rows, navigation items and role buttons |
 | `name` | Display name with colors and context variables |
 | `lore` | YAML list of description lines |
 | `hide_tooltip` | Hide the entire item tooltip on hover. Defaults to `false` |
+| `item_flags` | Optional list of Bukkit item flags. `HIDE_ENCHANTS` hides the enchantment list and `HIDE_ATTRIBUTES` hides attribute lines such as attack damage and attack speed. The name and lore stay visible |
 | `action` | Action on click. An empty string disables the action |
 | `visible` | Whether to show the button. Defaults to `true` |
 | `permission` | Optional **clan** permission such as `MANAGE_CLAIM` |
@@ -582,6 +613,37 @@ claim-show:
 ```
 
 If the viewer lacks the required permission, the button is gray and ignores clicks. Set `visible: false` to hide it completely. Hidden entries still undergo configuration validation. BlockData such as `[lit=true]` applies only to claim boundary blocks. Menu items use the material formats listed above.
+
+### Resource-pack models
+
+To display a custom book for unavailable buttons, set the disabled style in `menus/common.yml`:
+
+```yaml
+disabled:
+  material: book
+  custom_model_data: "gray_book"
+```
+
+In the resource pack, the book's item definition must select the model for the string `gray_book` at index 0. For a regular button, put `custom_model_data` next to that item's `material`. The plugin uses the model from the same style as the material. Omitting `disabled.custom_model_data` gives unavailable buttons the disabled material's default appearance.
+
+Use a nonblank YAML string of up to 32,767 UTF-16 code units. Quote values such as `"123"` to keep them strings. Apply menu changes with `/clan reload`. [Minecraft item model definitions](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-4)
+
+In `menus/permissions.yml` and `menus/role.yml`, a permission row can use a different model for each state. For a pack that defines both models on `BOOK`, configure the row like this:
+
+```yaml
+styles:
+  permission:
+    material: BOOK
+    enabled-material: BOOK
+    enabled-custom-model-data: "green_book"
+    disabled-material: BOOK
+    disabled-custom-model-data: "gray_book"
+    name: '&e{permission-name}'
+    lore:
+      - '&7State: &e{state}'
+```
+
+`enabled-custom-model-data` applies when the permission is granted and `disabled-custom-model-data` when it is absent. If either key is omitted, that state uses the row's `custom_model_data`. In the role editor, a row the viewer cannot edit uses the shared `disabled` style from `menus/common.yml`.
 
 ### Custom textures with basehead
 
@@ -668,6 +730,8 @@ items:
 
 `hide_tooltip: true` uses Paper's native flag to hide the entire tooltip, including the name, lore and extra item information. Use a YAML boolean (`true` or `false`). A quoted `'true'` is a string. List row styles, navigation items and role editor buttons also support this flag. An empty `name` alone leaves the tooltip visible. See [Paper ItemMeta.setHideTooltip](https://jd.papermc.io/paper/26.3/org/bukkit/inventory/meta/ItemMeta.html#setHideTooltip(boolean)).
 
+Use `item_flags` on those same items to hide selected tooltip details. Omit the field or use `[]` to keep the default details. An unknown flag causes `/clan reload` to reject the new menu configuration. [Paper item flags](https://jd.papermc.io/paper/26.3/org/bukkit/inventory/ItemFlag.html)
+
 An item with a missing or empty `action` is a background filler and ignores clicks. All slots of an item with an action run that same action.
 
 Fillers occupy otherwise empty slots. Buttons with actions take precedence regardless of their order in YAML. For example, if `main.yml` still has its disband button in slot 49, the glass above fills the other slots in 45–53 and keeps that button accessible. List contents, navigation and role editor buttons also take precedence. A filler can cover the entire screen, in which case occupied slots are skipped.
@@ -683,16 +747,34 @@ Validation rejects empty slot lists, duplicate slots in the same definition, rev
 | `view:main`, `view:guest` | Open the corresponding fixed screen |
 | `view:members`, `view:assign`, `view:roles`, `view:permissions`, `view:top` | Open the first page of the list |
 | `view:role` | Open the role editor using the selected ID supplied by the row handler in `roles.yml` |
-| `command:clan ...` | Close the menu and execute a command as the viewer with the viewer's usual permissions. A leading slash is optional |
+| `command:clan ...` | Execute a command with the viewer's usual permissions. Commands normally close the menu. The main menu's `command:clan pvp` button keeps it open and refreshes the displayed state after the change succeeds. A leading slash is optional |
+| `suggest:/clan ...` | Close the menu and send a clickable command suggestion. The player opens chat, clicks the message, edits the command and presses Enter to send it |
 | `prompt:<text>` | Close the menu and print a hint. The player's next chat message goes through normally |
 
-Commands under `command:` substitute **only** `{member-uuid}`, `{role-id}`, `{clan-id}` and `{permission-id}`. For example, `command:clan kick {member-uuid}` can target a member row. Using `{member-name}` in that command leaves the variable literal. Hints under `prompt:`, names and lore can use the normal variables for their context.
+For example, this button gives the player a draft invitation. Quotes preserve the space after `invite` so the player can type a name immediately.
+
+```yaml
+items:
+  invite:
+    slot: 10
+    material: IRON_SWORD
+    name: '&eInvite a player'
+    lore:
+      - '&7Choose a player in chat'
+    item_flags:
+      - HIDE_ENCHANTS
+      - HIDE_ATTRIBUTES
+    permission: INVITE
+    action: 'suggest:/clan invite '
+```
+
+Both `command:` and `suggest:` substitute `{member-uuid}`, `{role-id}`, `{clan-id}` and `{permission-id}` when available. For example, `suggest:/clan kick {member-uuid}` prepares a command for the selected member. Other variables stay literal in these two actions. Hints under `prompt:`, names and lore can use the normal variables for their context.
 
 Use `view:role` on a role list row. An arbitrary button has no selected role ID. Configured commands run with the player's own permissions and cannot acquire console or administrative privileges from the menu.
 
 ### Lists and pagination
 
-List files use `title`, `size`, `page-size`, `content-slots`, `navigation`, `styles` and an optional `items` section for static items and fillers. The `items` format matches `main.yml` and `guest.yml`, including `hide_tooltip` and multiple slots. The defaults are:
+List files use `title`, `size`, `page-size`, `content-slots`, `navigation`, `styles` and an optional `items` section for static items and fillers. The `items` format matches `main.yml` and `guest.yml`, including `item_flags`, `hide_tooltip` and multiple slots. The defaults are:
 
 - `size: 54`, `page-size: 45`, with content in slots `0`–`44`.
 - `navigation.previous` in slot 45, `navigation.back` in 49 and `navigation.next` in 53.
@@ -700,7 +782,7 @@ List files use `title`, `size`, `page-size`, `content-slots`, `navigation`, `sty
 
 The inventory size must be a multiple of 9 from 9 to 54. Content slots must be unique and within the inventory. Set `page-size` between 1 and the number of content slots. Content, navigation and extra role actions must use distinct slots. The `slot` field for `navigation.previous/back/next` and `role-actions` also accepts lists and ranges. Each copy performs the same built-in action. Invalid materials, sizes, date settings, actions or slot conflicts prevent the menus from loading. Background fillers may cover these slots and appear only where the plugin has left a slot vacant.
 
-Configure row styles under `styles.member` for `members/assign/roster`, `styles.role` for `roles`, `styles.permission` for `permissions/role` and `styles.top` for `top`. `styles.empty` controls the empty-list item. Common style fields include `material`, `name`, `lore`, `hide_tooltip` and `action`. Permission rows also accept `enabled-material` and `disabled-material`.
+Configure row styles under `styles.member` for `members/assign/roster`, `styles.role` for `roles` and `styles.permission` for `permissions/role`. The leaderboard uses `styles.first`, `styles.second`, `styles.third` and `styles.top`. `styles.empty` controls the empty-list item. Common style fields include `material`, `custom_model_data`, `name`, `lore`, `item_flags`, `hide_tooltip` and `action`. Permission rows also accept `enabled-material`, `disabled-material`, `enabled-custom-model-data` and `disabled-custom-model-data`.
 
 Previous and Next always change the page, regardless of `action`. Back reads `navigation.back.action` except on the roster, where it returns to the original leaderboard page or closes the screen if an administrator opened it with `open`. Clicking a permission row in the role editor toggles the permission. Clicking a leaderboard row opens the selected clan's roster. The read-only roster ignores member row actions. These built-in handlers take precedence over the row style's `action`.
 
@@ -714,6 +796,7 @@ Members are ordered by descending role priority and then by name. Roles are orde
 | --- | --- |
 | Any screen | `{player}`, `{creation-cost}`, `{tag-cost}`, `{area-price}`, `{area-increment}` |
 | Available clan | `{name}`, `{clan-id}`, `{tag}`, `{xp}`, `{members}`, `{role}`, `{area}`, `{area-used}`, `{area-free}`, `{pvp}` |
+| Main menu item | `{pvp-cooldown}` (for example `4:59`, or `Ready` when available) |
 | List | `{page}`, `{pages}`, `{rank}`, all counted from 1 |
 | Member row | `{member-name}`, `{member-uuid}`, `{member-role}`, `{member-joined}` |
 | Role row or editor | `{role-id}`, `{role-name}`, `{role-priority}` |
@@ -721,6 +804,8 @@ Members are ordered by descending role priority and then by name. Roles are orde
 | Leaderboard row | `{rank}`, `{name}`, `{tag}`, `{xp}`, `{clan-id}` |
 
 `{area}` is the total area budget. `{area-used}` is occupied area and `{area-free}` is the remaining allowance. `{pvp}` and `{state}` use `labels.enabled/disabled`. On a leaderboard row, name, tag and XP describe the clan shown in that row. The menu renderer supplies these variables independently of PlaceholderAPI.
+
+In `menus/main.yml`, use `{pvp}` for the friendly-fire state and `{pvp-cooldown}` in the button's name or lore for the remaining time. For example, `name: '&eFriendly fire: {pvp} &7({pvp-cooldown})'` shows the countdown on the button itself. It updates every second while the menu is open. If the button has no cooldown placeholder, the menu adds `pvp-cooldown-lore` during the cooldown. Inventory titles are rendered when the menu opens.
 
 Outside member rows, a plain `PLAYER_HEAD` creates a head with no assigned texture. In `styles.member.material` on `members`, `assign` and `roster`, it uses the member's UUID automatically for compatibility with older configurations. Use `basehead-<base64>` for a fixed texture, `head-...` for a specific player or `head-clan_members` to cycle through members. The plugin disables italics in item names, lore and titles, including nested colored tags.
 
@@ -800,11 +885,27 @@ When one clan member kills a member of another clan, exactly `game.pvp-xp` moves
 
 The repeat-kill cooldown follows the **attacking clan and the victim's UUID**. Switching killers within the clan preserves the cooldown. The first eligible kill pays immediately. By default, successive rewards require waits of 10, 20, 30, 60 and 180 minutes. Further rewards use the 180-minute wait. After 24 hours without a successful reward, the sequence resets. Configure these values with `game.antifarm-minutes` and `game.antifarm-reset-hours`.
 
-New clans start with friendly fire disabled. `/clan pvp` toggles damage between members. Protection checks direct damage, projectile shooters, pet owners and TNT sources. It also filters harmful splash and lingering potion effects. Friendly-fire rules apply in every world, independently of the XP world list.
+New clans start with friendly fire disabled and can toggle it immediately. Each successful change starts a five-minute cooldown shared by the whole clan. The menu and `/clan pvp` use the same deadline across servers, including after a restart. Protection checks direct damage, projectile shooters, pet owners and TNT sources. It also filters harmful splash and lingering potion effects. Friendly-fire rules apply in every world, independently of the XP world list.
 
 ### Leaderboard
 
 `/clan top` lists up to 100 active clans. It sorts by full XP in descending order, using UUID to break ties. The menu shows the integer part of XP. The cache refreshes every 30 seconds.
+
+`menus/top.yml` has four row styles. `styles.first`, `styles.second` and `styles.third` apply to those positions across all pages. `styles.top` applies from fourth place onward and supplies any fields omitted from the other three styles. Existing files containing only `styles.top` use it at every rank. To customize them, add these entries under the existing `styles` section and run `/clan reload`:
+
+```yaml
+  first:
+    material: GOLD_INGOT
+    name: '&6{rank}. {name}'
+  second:
+    material: IRON_INGOT
+    name: '&f{rank}. {name}'
+  third:
+    material: COPPER_INGOT
+    name: '&#cd7f32{rank}. {name}'
+```
+
+Each place can also set its own `lore`, `custom_model_data`, `item_flags` and `hide_tooltip`. For example, `lore: []` removes the inherited lore for that place.
 
 Click a clan to load its current roster from SQL and open `roster.yml`. A viewer with `twilight.clans.use` and `twilight.clans.top` can inspect names, roles and join dates, turn pages and return to the previous leaderboard page. This read-only view is available to clanless players and does not require the members permission. If the clan has disbanded, the viewer receives an error and returns to the leaderboard. A delayed SQL result cannot reopen a menu after close, logout or replacement during reload.
 

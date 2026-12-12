@@ -4,13 +4,18 @@ formats:
   zone: UTC
   locale: en-US
 labels:
-  enabled: Enabled
-  disabled: Disabled
+  enabled: '&aEnabled'
+  disabled: '&cDisabled'
+  pvp-ready: Ready
   unknown-role: '?'
+pvp-cooldown-lore: '&7Available in &e{pvp-cooldown}'
 disabled:
   material: GRAY_DYE
+  # For a resource pack with a custom book, set material to BOOK and enable the next line.
+  # custom_model_data: "gray_book"
   color: '#888888'
-  lore: '&7You do not have permission'
+  lore:
+    - '&7You do not have permission'
 permission-labels:
   INVITE: Invite members
   KICK: Kick lower-ranked members

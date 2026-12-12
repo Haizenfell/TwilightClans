@@ -15,6 +15,7 @@ import static com.tclans.domain.ClanPermission.*;
 
 /** Authoritative synchronous JDBC boundary. The Paper adapter must invoke this only on bounded workers. */
 public final class ClanService {
+    private static final long PVP_TOGGLE_COOLDOWN_MILLIS=java.time.Duration.ofMinutes(5).toMillis();
     public enum Action {
         INVITE, ACCEPT, DECLINE, REVOKE, LEAVE, KICK, SET_ROLE, PUT_ROLE, DELETE_ROLE,
         TRANSFER_OWNER, RENAME, TAG, TOGGLE_PVP, BUY_AREA,
@@ -23,6 +24,7 @@ public final class ClanService {
     public record Command(UUID operationId, UUID actor, UUID clanId, Action action, UUID target,
                           String value, BigDecimal amount, boolean administrator) {}
     public record Result(Clan clan, String code, String detail, UUID operationId) {}
+    public record PlayerNotice(UUID player, UUID session, String messageKey, String clan, String actor) {}
     private record StoredResult(UUID clanId, String code, String detail, long version) {}
     private final DataSource source;
     private final ClanSettings settings;
@@ -75,21 +77,45 @@ public final class ClanService {
         return transaction(command.operationId(),fingerprint(command),(c,now)->{
             if(command.action()==Action.ACCEPT)playerGuard(c,command.actor());
             Clan before=required(c,command.clanId());Mutable state=new Mutable(before);boolean changed=true;
+            String detail="";
             switch(command.action()) {
-                case INVITE -> invite(c,now,before,command);
+                case INVITE -> {
+                    detail=invite(c,now,before,command);
+                    queueNotice(c,now,before,command.target(),"invite-received",member(before,command.actor()).name(),now);
+                }
                 case ACCEPT -> accept(c,now,state,command.actor());
-                case DECLINE -> {update(c,"DELETE FROM tc_invitations WHERE clan_uuid=? AND player_uuid=?",before.id(),command.actor());changed=false;}
-                case REVOKE -> {permit(before,command.actor(),INVITE);update(c,"DELETE FROM tc_invitations WHERE clan_uuid=? AND player_uuid=?",before.id(),needTarget(command));}
+                case DECLINE -> {
+                    UUID sender=invitationSender(c,now,before.id(),command.actor());
+                    update(c,"DELETE FROM tc_invitations WHERE clan_uuid=? AND player_uuid=?",before.id(),command.actor());
+                    queueNotice(c,now,before,sender,"invite-declined-notice",playerName(c,command.actor()),null);
+                    changed=false;
+                }
+                case REVOKE -> {
+                    permit(before,command.actor(),INVITE);
+                    UUID target=needTarget(command);
+                    if(update(c,"DELETE FROM tc_invitations WHERE clan_uuid=? AND player_uuid=? AND expires_at>?",before.id(),target,now)==0)
+                        throw error("INVITE_EXPIRED");
+                    detail=playerName(c,target);
+                    queueNotice(c,now,before,target,"invite-revoked-notice",member(before,command.actor()).name(),null);
+                }
                 case LEAVE -> {member(before,command.actor());if(before.owner().equals(command.actor()))throw error("OWNER_CANNOT_LEAVE");state.members.remove(command.actor());}
                 case KICK -> {
                     permit(before,command.actor(),KICK);UUID target=needTarget(command);lower(before,command.actor(),target);
                     if(before.permits(target,MANAGE_CLAIM))owner(before,command.actor());
                     state.members.remove(target);
+                    queueNotice(c,now,before,target,"member-kicked-notice",member(before,command.actor()).name(),null);
                 }
-                case SET_ROLE -> assignRole(state,command);
+                case SET_ROLE -> {
+                    assignRole(state,command);
+                    if(!member(before,command.target()).role().equals(command.value()))
+                        queueNotice(c,now,before,command.target(),"role-assigned-notice",member(before,command.actor()).name(),null);
+                }
                 case PUT_ROLE -> putRole(state,command);
                 case DELETE_ROLE -> deleteRole(state,command);
-                case TRANSFER_OWNER -> transferOwner(state,command.actor(),needTarget(command));
+                case TRANSFER_OWNER -> {
+                    transferOwner(state,command.actor(),needTarget(command));
+                    queueNotice(c,now,before,command.target(),"ownership-transferred-notice",member(before,command.actor()).name(),null);
+                }
                 case RENAME,ADMIN_RENAME -> {
                     if(command.action()==Action.ADMIN_RENAME)admin(command);else permit(before,command.actor(),RENAME);
                     state.name=TextRules.name(command.value(),settings.nameLength());assertNameAvailable(c,state.name,state.id);
@@ -100,7 +126,26 @@ public final class ClanService {
                     if(command.action()==Action.TAG&&tag.equals(before.tag()))throw error("TAG_UNCHANGED");
                     state.tag=tag;
                 }
-                case TOGGLE_PVP -> {permit(before,command.actor(),TOGGLE_PVP);state.friendlyFire=!state.friendlyFire;}
+                case TOGGLE_PVP -> {
+                    permit(before,command.actor(),TOGGLE_PVP);
+                    // Read database time after the clan row lock so concurrent requests share one deadline.
+                    long toggledAt=dbNow(c);
+                    long remaining=before.friendlyFireCooldownSeconds(toggledAt);
+                    if(remaining>0)return new Result(before,"PVP_TOGGLE_COOLDOWN",Long.toString(remaining),command.operationId());
+                    state.friendlyFire=!state.friendlyFire;
+                    state.integrations.put(Clan.PVP_COOLDOWN_UNTIL,Long.toString(Math.addExact(toggledAt,PVP_TOGGLE_COOLDOWN_MILLIS)));
+                    String message=state.friendlyFire?"pvp-enabled":"pvp-disabled";
+                    Clan.Member actor=member(before,command.actor());
+                    // Queue the sender as well so their own changes arrive in order with other members' changes.
+                    // A player can issue a command before their first presence registration finishes.
+                    if(queueNotice(c,toggledAt,before,actor.id(),message,actor.name(),null)==0)detail=message;
+                    update(c,"""
+                            INSERT INTO tc_player_notices(server_id,player_uuid,session_uuid,message_key,clan_uuid,clan_name,actor_name,expires_at)
+                            SELECT p.server_id,p.player_uuid,p.session_uuid,?,m.clan_uuid,?,?,?
+                            FROM tc_members m JOIN tc_presence p ON p.player_uuid=m.player_uuid
+                            WHERE m.clan_uuid=? AND m.player_uuid<>? AND p.expires_at>?
+                            """,message,before.name(),actor.name(),toggledAt+60_000L,before.id(),actor.id(),toggledAt);
+                }
                 case BUY_AREA -> {
                     member(before,command.actor());if(!settings.areaPurchaseEnabled())throw error("FEATURE_NOT_CONFIGURED");
                     BigDecimal count=positiveInteger(command.amount()==null?BigDecimal.ONE:command.amount());
@@ -116,36 +161,85 @@ public final class ClanService {
             }
             if(!changed)return new Result(before,"OK","",command.operationId());
             Clan after=state.freeze(Math.addExact(before.version(),1));save(c,before,after,now);
-            return new Result(after,"OK","",command.operationId());
+            return new Result(after,"OK",detail,command.operationId());
         });
     }
 
-    private void invite(Connection c,long now,Clan clan,Command command) throws SQLException {
+    private String invite(Connection c,long now,Clan clan,Command command) throws SQLException {
         permit(clan,command.actor(),INVITE); UUID target=needTarget(command);
         if (memberClan(c,target)!=null) throw error("ALREADY_MEMBER");
         if (clan.members().size()>=settings.maxMembers()) throw error("CLAN_FULL");
-        try(PreparedStatement p=statement(c,"SELECT expires_at FROM tc_presence WHERE player_uuid=?",target);ResultSet rs=p.executeQuery()) {
-            if(!rs.next() || rs.getLong(1)<=now) throw error("TARGET_OFFLINE");
+        String name;
+        try(PreparedStatement p=statement(c,"SELECT player_name FROM tc_presence WHERE player_uuid=? AND expires_at>?",target,now);ResultSet rs=p.executeQuery()) {
+            if(!rs.next()) throw error("TARGET_OFFLINE");
+            name=rs.getString(1);
         }
         try(PreparedStatement p=statement(c,"SELECT created_at FROM tc_invitations WHERE clan_uuid=? AND player_uuid=?",clan.id(),target);ResultSet rs=p.executeQuery()) {
             if(rs.next() && now-rs.getLong(1)<settings.inviteCooldownMillis()) throw error("INVITE_COOLDOWN");
         }
         update(c,"INSERT INTO tc_invitations(clan_uuid,player_uuid,sender_uuid,created_at,expires_at) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE sender_uuid=VALUES(sender_uuid),created_at=VALUES(created_at),expires_at=VALUES(expires_at)",
                 clan.id(),target,command.actor(),now,Math.addExact(now,settings.inviteMillis()));
+        // A reissue supersedes an unread prompt, even with zero cooldown within the same millisecond.
+        update(c,"DELETE FROM tc_player_notices WHERE clan_uuid=? AND player_uuid=? AND message_key='invite-received'",clan.id(),target);
+        return name;
     }
 
     private void accept(Connection c,long now,Mutable state,UUID player) throws SQLException {
         if(memberClan(c,player)!=null) throw error("ALREADY_MEMBER");
         if(state.members.size()>=settings.maxMembers()) throw error("CLAN_FULL");
-        UUID sender;
-        try(PreparedStatement p=statement(c,"SELECT sender_uuid,expires_at FROM tc_invitations WHERE clan_uuid=? AND player_uuid=? FOR UPDATE",state.id,player);ResultSet rs=p.executeQuery()) {
-            if(!rs.next() || rs.getLong(2)<=now) throw error("INVITE_EXPIRED"); sender=UUID.fromString(rs.getString(1));
-        }
-        permit(state.freeze(state.version),sender,INVITE);
-        String name=player.toString();
-        try(PreparedStatement p=statement(c,"SELECT player_name FROM tc_presence WHERE player_uuid=?",player);ResultSet rs=p.executeQuery()) {if(rs.next()) name=rs.getString(1);}
+        UUID sender=invitationSender(c,now,state.id,player);
+        Clan before=state.freeze(state.version);
+        if(!before.permits(sender,INVITE))throw error("INVITE_EXPIRED");
+        String name=playerName(c,player);
         state.members.put(player,new Clan.Member(player,name,defaultRole(state),now,now));
         update(c,"DELETE FROM tc_invitations WHERE player_uuid=?",player);
+        queueNotice(c,now,before,sender,"invite-accepted-notice",name,null);
+    }
+
+    private static UUID invitationSender(Connection c,long now,UUID clan,UUID player)throws SQLException {
+        try(var p=statement(c,"SELECT sender_uuid FROM tc_invitations WHERE clan_uuid=? AND player_uuid=? AND expires_at>? FOR UPDATE",clan,player,now);
+            var rows=p.executeQuery()) {
+            if(!rows.next())throw error("INVITE_EXPIRED");
+            return UUID.fromString(rows.getString(1));
+        }
+    }
+
+    private static String playerName(Connection c,UUID player)throws SQLException {
+        try(var p=statement(c,"SELECT player_name FROM tc_presence WHERE player_uuid=?",player);var rows=p.executeQuery()) {
+            return rows.next()?rows.getString(1):player.toString();
+        }
+    }
+
+    /** Store the recipient's live session in the same SQL transaction as the action. */
+    private static int queueNotice(Connection c,long now,Clan clan,UUID recipient,String key,String actor,Long invitationCreatedAt)throws SQLException {
+        return update(c,"""
+                INSERT INTO tc_player_notices(server_id,player_uuid,session_uuid,message_key,clan_uuid,clan_name,actor_name,invitation_created_at,expires_at)
+                SELECT server_id,player_uuid,session_uuid,?,?,?,?,?,? FROM tc_presence WHERE player_uuid=? AND expires_at>?
+                """,key,clan.id(),clan.name(),actor,invitationCreatedAt,now+60_000L,recipient,now);
+    }
+
+    /** Claim one ordered batch atomically. A retry cannot redeliver a claimed chat notice. */
+    public List<PlayerNotice> takePlayerNotices(String server) {
+        return read(c->{
+            List<PlayerNotice> notices=new ArrayList<>();
+            long now=dbNow(c);
+            try(var p=statement(c,"""
+                    DELETE FROM tc_player_notices WHERE server_id=? ORDER BY id LIMIT 128
+                    RETURNING player_uuid,session_uuid,message_key,clan_name,actor_name,
+                    expires_at>? AND EXISTS (
+                        SELECT 1 FROM tc_presence p WHERE p.player_uuid=tc_player_notices.player_uuid
+                        AND p.session_uuid=tc_player_notices.session_uuid AND p.expires_at>?)
+                    AND (invitation_created_at IS NULL OR EXISTS (
+                        SELECT 1 FROM tc_invitations i WHERE i.clan_uuid=tc_player_notices.clan_uuid
+                        AND i.player_uuid=tc_player_notices.player_uuid AND i.created_at=tc_player_notices.invitation_created_at
+                        AND i.expires_at>?))
+                    """,server,now,now,now);var rows=p.executeQuery()) {
+                while(rows.next())if(rows.getBoolean(6))
+                    notices.add(new PlayerNotice(UUID.fromString(rows.getString(1)),UUID.fromString(rows.getString(2)),
+                            rows.getString(3),rows.getString(4),rows.getString(5)));
+            }
+            return List.copyOf(notices);
+        });
     }
 
     private void assignRole(Mutable state,Command command) {

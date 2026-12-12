@@ -70,7 +70,9 @@ styles:
   permission:
     material: BOOK
     enabled-material: LIME_DYE
+    # enabled-custom-model-data: "permission_on"
     disabled-material: GRAY_DYE
+    # disabled-custom-model-data: "permission_off"
     name: '&e{permission-name}'
     lore:
     - '&7State: &e{state}'
